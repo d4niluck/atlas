@@ -3,6 +3,12 @@
 use super::*;
 
 impl Vault {
+ /// Monotonic token for published search sources. Unrelated staged rows do not change it.
+ /// Legacy or damaged trigger sets use the stricter whole-database token.
+ pub fn semantic_visible_token(&self)->Result<(i64,i64),String>{
+  let count:i64=self.db.query_row("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('atlas_fts_index_insert','atlas_fts_index_update','atlas_fts_index_delete','atlas_fts_object_insert','atlas_fts_object_update','atlas_fts_object_delete','atlas_fts_block_insert','atlas_fts_block_update','atlas_fts_block_delete','atlas_fts_trash_insert','atlas_fts_trash_update','atlas_fts_trash_delete')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+  if count==12{if let Ok(seq)=self.search_journal_sequence(){return Ok((-1,seq))}}self.semantic_mutation_token()
+ }
  /// Install triggers in one transaction; existing content remains untouched.
  /// Object IDs are stable UUIDs in Atlas; primary ID changes are unsupported.
  /// All production search_chunks mutations occur in the same transaction as
@@ -67,4 +73,8 @@ impl Vault {
  #[test] fn rolled_back_writes_do_not_create_journal_entries(){
   let root=std::env::temp_dir().join(format!("atlas-fts-rollback-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();let path=root.join("vault");let v=Vault::create(&path,"secret").unwrap();v.enable_search_journal().unwrap();v.db.execute_batch("BEGIN; INSERT INTO search_index VALUES('n','t','secret',''); ROLLBACK;").unwrap();assert!(v.pending_search_updates(10).unwrap().is_empty());drop(v);std::fs::remove_dir_all(root).unwrap();
  }
+}
+#[cfg(test)] mod visible_token_tests {
+ use super::*;
+ #[test] fn staged_writes_do_not_invalidate_visible_token_but_published_changes_do(){let root=std::env::temp_dir().join(format!("atlas-visible-token-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();let path=root.join("workspace.atlas");let mut v=Vault::create(&path,"secret").unwrap();v.enable_search_journal().unwrap();let before=v.semantic_visible_token().unwrap();let other=Vault::open(&path,"secret").unwrap();other.db.execute_batch("CREATE TABLE agent_note_stage_noise(id INTEGER);INSERT INTO agent_note_stage_noise VALUES(1)").unwrap();assert_eq!(v.semantic_visible_token().unwrap(),before);v.put_note("n","title","new body").unwrap();assert_ne!(v.semantic_visible_token().unwrap(),before);let prior=v.semantic_visible_token().unwrap();other.db.execute_batch("DROP TRIGGER atlas_fts_block_delete").unwrap();assert_ne!(v.semantic_visible_token().unwrap(),prior);drop(other);drop(v);std::fs::remove_dir_all(root).unwrap();}
 }

@@ -54,8 +54,10 @@ fn replay_pending_db_with(source:&Vault,derived:&Connection,limit:usize,mut afte
  let pending=source.all_pending_search_updates()?;let mut applied=0;derived.execute_batch("CREATE TABLE IF NOT EXISTS atlas_fts_applied(id TEXT PRIMARY KEY,generation INTEGER NOT NULL)").map_err(|e|e.to_string())?;
  for (id,version) in &pending{
   let existing:Option<i64>=derived.query_row("SELECT generation FROM atlas_fts_applied WHERE id=?1",[id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;if existing==Some(*version){continue}if applied>=limit.min(256){break}
-  let token=source.semantic_mutation_token()?;
-  let size:Option<i64>=source.db.query_row("SELECT octet_length(id)+octet_length(title)+octet_length(body)+octet_length(description) FROM search_index WHERE id=?1",[id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;if size.is_some_and(|n|n>32*1024*1024){return Err("Текст одного объекта превышает предел 32 МиБ".into())}
+  let token=source.semantic_visible_token()?;
+  let size:Option<i64>=source.db.query_row("SELECT octet_length(id)+octet_length(title)+octet_length(body)+octet_length(description) FROM search_index WHERE id=?1",[id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;if size.is_some_and(|n|n>32*1024*1024){
+   replay_large_note(source,derived,id,*version,token,&mut ||verify())?;after_commit()?;applied+=1;continue
+  }
   let source_row:Option<(String,String,String,String)>=source.db.query_row("SELECT id,title,body,description FROM search_index WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|e|e.to_string())?;
   let object:Option<(String,String)>=source.db.query_row("SELECT id,title FROM objects WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
   let trashed:bool=source.db.query_row("SELECT EXISTS(SELECT 1 FROM trash WHERE id=?1)",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -64,20 +66,58 @@ fn replay_pending_db_with(source:&Vault,derived:&Connection,limit:usize,mut afte
   tx.execute("DELETE FROM search_index WHERE id=?1",[id]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM search_chunks WHERE object_id=?1",[id]).map_err(|e|e.to_string())?;
   if let Some((a,b,c,d))=source_row.filter(|_|object.is_some()){tx.execute("INSERT INTO search_index(id,title,body,description) VALUES(?1,?2,?3,?4)",params![a,b,c,d]).map_err(|e|e.to_string())?;tx.execute("INSERT INTO search_chunks(object_id,start,field,content) VALUES(?1,-1,'title',?2)",params![a,b]).map_err(|e|e.to_string())?;for(field,text)in [("body",c.as_str()),("description",d.as_str())]{for(start,part)in chunks(text){tx.execute("INSERT INTO search_chunks(object_id,start,field,content) VALUES(?1,?2,?3,?4)",params![a,start as i64,field,part]).map_err(|e|e.to_string())?;}}}
   tx.execute("INSERT INTO atlas_fts_applied(id,generation) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation",params![id,version]).map_err(|e|e.to_string())?;
-  if source.semantic_mutation_token()?!=token{return Err("Пространство изменилось во время обновления поиска".into())}verify()?;tx.commit().map_err(|e|e.to_string())?;after_commit()?;applied+=1;
+  if source.semantic_visible_token()?!=token{return Err("Пространство изменилось во время обновления поиска".into())}verify()?;tx.commit().map_err(|e|e.to_string())?;after_commit()?;applied+=1;
  }
  Ok((applied,synchronize_checkpoint_db(source,derived,&verify,disposable)?))
+}
+// Large bodies stay inside encrypted SQLite databases while they are copied and indexed.
+// Both the staging row and the replacement FTS rows share one transaction, so an
+// interrupted operation cannot publish a partial object or acknowledge its journal entry.
+fn replay_large_note(source:&Vault,derived:&Connection,id:&str,version:i64,token:(i64,i64),verify:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ let previous:i64=derived.query_row("PRAGMA cache_spill",[],|r|r.get(0)).map_err(|e|e.to_string())?;derived.pragma_update(None,"cache_spill",false).map_err(|e|e.to_string())?;let result=replay_large_note_inner(source,derived,id,version,token,verify);let restore=derived.pragma_update(None,"cache_spill",previous).map_err(|e|e.to_string());match(result,restore){(Err(e),_)=>Err(e),(Ok(()),r)=>r}
+}
+fn replay_large_note_inner(source:&Vault,derived:&Connection,id:&str,version:i64,token:(i64,i64),verify:&mut impl FnMut()->Result<(),String>)->Result<(),String>{
+ use std::io::Write;
+ use rusqlite::OptionalExtension;
+ if !source.search_content_is_plain()?{return Err("Для больших заметок требуется обновить формат поиска".into())}
+ let row:Option<(i64,i64,String,String)>=source.db.query_row("SELECT rowid,octet_length(body),title,description FROM search_index WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|e|e.to_string())?;
+ let object:Option<(String,String)>=source.db.query_row("SELECT id,title FROM objects WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
+ let trashed:bool=source.db.query_row("SELECT EXISTS(SELECT 1 FROM trash WHERE id=?1)",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
+ let tx=derived.unchecked_transaction().map_err(|e|e.to_string())?;
+ tx.execute_batch("CREATE TABLE IF NOT EXISTS atlas_fts_blob_stage(id INTEGER PRIMARY KEY,body BLOB NOT NULL);DELETE FROM atlas_fts_blob_stage;").map_err(|e|e.to_string())?;
+ tx.execute("DELETE FROM objects WHERE id=?1",[id]).map_err(|e|e.to_string())?;
+ if let Some((a,b))=object.as_ref(){tx.execute("INSERT INTO objects VALUES(?1,?2)",params![a,b]).map_err(|e|e.to_string())?;}
+ tx.execute("DELETE FROM trash WHERE id=?1",[id]).map_err(|e|e.to_string())?;
+ if trashed&&object.is_some(){tx.execute("INSERT INTO trash VALUES(?1)",[id]).map_err(|e|e.to_string())?;}
+ tx.execute("DELETE FROM search_index WHERE id=?1",[id]).map_err(|e|e.to_string())?;
+ tx.execute("DELETE FROM search_chunks WHERE object_id=?1",[id]).map_err(|e|e.to_string())?;
+ if let Some((rowid,size,title,description))=row.filter(|_|object.is_some()){
+  if size<0{return Err("Некорректный размер текста".into())}
+  tx.execute("INSERT INTO atlas_fts_blob_stage VALUES(1,zeroblob(?1))",[size]).map_err(|e|e.to_string())?;
+  {let mut output=tx.blob_open("main","atlas_fts_blob_stage","body",1,false).map_err(|e|e.to_string())?;
+   let mut offset=0;while offset<size{verify()?;let length=(size-offset).min(4*1024*1024);let part=source.semantic_source_body_part(rowid,offset,length)?;if part.len()!=length as usize{return Err("Заметка изменилась во время индексации".into())}output.write_all(&part).map_err(|e|e.to_string())?;offset+=length;}}
+  tx.execute("INSERT INTO search_index(id,title,body,description) SELECT ?1,?2,CAST(body AS TEXT),?3 FROM atlas_fts_blob_stage WHERE id=1",params![id,title,description]).map_err(|e|e.to_string())?;
+  tx.execute("INSERT INTO search_chunks(object_id,start,field,content) VALUES(?1,-1,'title',?2)",params![id,title]).map_err(|e|e.to_string())?;
+  {struct CheckedReader<'a,R,F>{input:R,verify:&'a mut F}
+   impl<R:std::io::Read,F:FnMut()->Result<(),String>> std::io::Read for CheckedReader<'_,R,F>{fn read(&mut self,buffer:&mut[u8])->std::io::Result<usize>{(self.verify)().map_err(std::io::Error::other)?;self.input.read(buffer)}}
+   let body=tx.blob_open("main","atlas_fts_blob_stage","body",1,true).map_err(|e|e.to_string())?;
+   let body=CheckedReader{input:body,verify};atlas_native_storage_contract::agent_large_chunks::lexical_chunks(body,|offset,part|{tx.execute("INSERT INTO search_chunks(object_id,start,field,content) VALUES(?1,?2,'body',?3)",params![id,offset as i64,part]).map_err(std::io::Error::other)?;Ok(())}).map_err(|e|e.to_string())?;}
+  for(start,part)in chunks(&description){tx.execute("INSERT INTO search_chunks(object_id,start,field,content) VALUES(?1,?2,'description',?3)",params![id,start as i64,part]).map_err(|e|e.to_string())?;}
+ }
+ tx.execute("DELETE FROM atlas_fts_blob_stage",[]).map_err(|e|e.to_string())?;
+ tx.execute("INSERT INTO atlas_fts_applied(id,generation) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation",params![id,version]).map_err(|e|e.to_string())?;
+ if source.semantic_visible_token()?!=token{return Err("Пространство изменилось во время обновления поиска".into())}verify()?;tx.commit().map_err(|e|e.to_string())?;Ok(())
 }
 fn synchronize_checkpoint_db(source:&Vault,db:&Connection,verify:&impl Fn()->Result<(),String>,disposable:bool)->Result<Option<i64>,String>{
  use rusqlite::OptionalExtension;
  let (identity,generation,derived_checkpoint):(String,String,i64)=db.query_row("SELECT source_identity,generation,checkpoint FROM atlas_fts_stage_meta WHERE id=1 AND complete=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|"Индекс повреждён")?;if identity!=source.workspace_identity()?{return Err("Индекс относится к другому пространству".into())}
- let pending=source.all_pending_search_updates()?;let token=source.semantic_mutation_token()?;let seq=source.search_journal_sequence()?;
+ let pending=source.all_pending_search_updates()?;let token=source.semantic_visible_token()?;let seq=source.search_journal_sequence()?;
  let active:bool=source.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='atlas_fts_active')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
  if active{let published:i64=source.db.query_row("SELECT checkpoint FROM atlas_fts_active WHERE singleton=1 AND generation=?1",[&generation],|r|r.get(0)).map_err(|_|"Индекс изменился")?;if derived_checkpoint<published{return Err("Копия индекса устарела; требуется перестроение".into())}}
  if derived_checkpoint>seq||(pending.is_empty()&&derived_checkpoint!=seq){return Err("Копия индекса устарела; требуется перестроение".into())}
  for (id,version) in &pending{let applied:Option<i64>=db.query_row("SELECT generation FROM atlas_fts_applied WHERE id=?1",[id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;if applied!=Some(*version){return Ok(None)}}
  verify()?;let changed=db.execute("UPDATE atlas_fts_stage_meta SET checkpoint=?1 WHERE id=1 AND generation=?2",params![seq,generation]).map_err(|e|e.to_string())?;if changed!=1{return Err("Индекс изменился".into())}if disposable{let mode:String=db.query_row("PRAGMA journal_mode=DELETE",[],|r|r.get(0)).map_err(|e|e.to_string())?;if !mode.eq_ignore_ascii_case("delete"){return Err("Не удалось подготовить журнал индекса".into())}}
- if source.semantic_mutation_token()?!=token{return Err("Пространство изменилось во время обновления поиска".into())}
+ if source.semantic_visible_token()?!=token{return Err("Пространство изменилось во время обновления поиска".into())}
  let tx=source.db.unchecked_transaction().map_err(|e|e.to_string())?;let now:i64=tx.query_row("SELECT seq FROM atlas_fts_sequence WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;if now!=seq{return Err("Пространство изменилось во время обновления поиска".into())}
  for (id,version) in &pending{if tx.execute("DELETE FROM atlas_fts_dirty WHERE id=?1 AND generation=?2",params![id,version]).map_err(|e|e.to_string())?!=1{return Err("Пространство изменилось во время обновления поиска".into())}}
  let remaining:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM atlas_fts_dirty)",[],|r|r.get(0)).map_err(|e|e.to_string())?;if remaining{return Err("Пространство изменилось во время обновления поиска".into())}
@@ -140,25 +180,30 @@ fn build_search_stage_with(source:&Vault,dir:&Path,password:&str,requested_gener
  let file=std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&path).map_err(|e|e.to_string())?;
  let meta=file.metadata().map_err(|e|e.to_string())?;let stage=SearchStage{path,source_token,generation,checkpoint,owned:(meta.dev(),meta.ino()),lock_path,lock_owned:(lm.dev(),lm.ino()),_lock:lock.try_clone().map_err(|e|e.to_string())?,file:file.try_clone().map_err(|e|e.to_string())?,published:std::sync::atomic::AtomicBool::new(false),private_dir:None};write!(lock,"{}:{}",meta.dev(),meta.ino()).map_err(|e|e.to_string())?;lock.sync_all().map_err(|e|e.to_string())?;
  #[cfg(feature="test-hook")] if let Some(dir)=std::env::var_os("ATLAS_TEST_SEARCH_STAGE_OPEN_BARRIER"){let dir=Path::new(&dir);std::fs::write(dir.join("open-ready"),stage.path.file_name().ok_or("invalid stage")?.as_encoded_bytes()).map_err(|e|e.to_string())?;while !dir.join("open-go").exists(){std::thread::sleep(std::time::Duration::from_millis(10));}}
- verify()?;let db=connect_disposable(&stage.file,password)?;
- db.execute_batch("CREATE TABLE objects(id TEXT PRIMARY KEY,title TEXT NOT NULL); CREATE TABLE trash(id TEXT PRIMARY KEY); CREATE TABLE atlas_fts_applied(id TEXT PRIMARY KEY,generation INTEGER NOT NULL); CREATE VIRTUAL TABLE search_index USING fts5(id UNINDEXED,title,body,description); CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content,tokenize='unicode61');").map_err(|e|e.to_string())?;
+ verify()?;let db=connect_disposable(&stage.file,password).map_err(|e|format!("stage connection: {e}"))?;
+ db.execute_batch("CREATE TABLE objects(id TEXT PRIMARY KEY,title TEXT NOT NULL); CREATE TABLE trash(id TEXT PRIMARY KEY); CREATE TABLE atlas_fts_applied(id TEXT PRIMARY KEY,generation INTEGER NOT NULL); CREATE VIRTUAL TABLE search_index USING fts5(id UNINDEXED,title,body,description); CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content,tokenize='unicode61');").map_err(|e|format!("stage schema: {e:?}"))?;
  let source_schema:String=source.db.query_row("SELECT sql FROM sqlite_master WHERE name='search_index'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
  let regenerate_chunks=!source_schema.trim_start().to_ascii_uppercase().starts_with("CREATE VIRTUAL TABLE");
  for (table,columns) in [("search_index","id,title,body,description"),("search_chunks","object_id,start,field,content")] {
   if table=="search_chunks"&&regenerate_chunks{continue}
   let mut cursor=0i64;
   loop {
-   let sql=format!("SELECT rowid,{columns} FROM {table} WHERE rowid>?1 ORDER BY rowid LIMIT 1");
    use rusqlite::OptionalExtension;
+   // Do not materialize a large migrated body while rebuilding a whole index.
+   if table=="search_index"&&regenerate_chunks {
+    let next:Option<(i64,String,i64)>=source.db.query_row("SELECT rowid,id,octet_length(body) FROM search_index WHERE rowid>?1 ORDER BY rowid LIMIT 1",[cursor],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;
+    if let Some((rowid,id,size))=next {if size>32*1024*1024 {cursor=rowid;replay_large_note(source,&db,&id,0,source_token,&mut verify)?;continue}}
+   }
+   let sql=format!("SELECT rowid,{columns} FROM {table} WHERE rowid>?1 ORDER BY rowid LIMIT 1");
    let row:Option<(i64,rusqlite::types::Value,rusqlite::types::Value,rusqlite::types::Value,rusqlite::types::Value)>=source.db.query_row(&sql,[cursor],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|e|e.to_string())?;
    let Some((id,a,b,c,d))=row else{break};cursor=id;
-   let sql=format!("INSERT INTO {table}({columns}) VALUES(?1,?2,?3,?4)");verify()?;db.execute(&sql,rusqlite::params![&a,&b,&c,&d]).map_err(|e|e.to_string())?;
+   let sql=format!("INSERT INTO {table}({columns}) VALUES(?1,?2,?3,?4)");verify()?;db.execute(&sql,rusqlite::params![&a,&b,&c,&d]).map_err(|e|format!("stage source row: {e}"))?;
    if table=="search_index"&&regenerate_chunks {let (id,title,body,description)=match (&a,&b,&c,&d){(rusqlite::types::Value::Text(id),rusqlite::types::Value::Text(title),rusqlite::types::Value::Text(body),rusqlite::types::Value::Text(description))=>(id,title,body,description),_=>return Err("Некорректный исходный текст".into())};db.execute("INSERT INTO search_chunks VALUES(?1,-1,'title',?2)",params![id,title]).map_err(|e|e.to_string())?;for(field,text)in [("body",body.as_str()),("description",description.as_str())]{for(start,part)in chunks(text){verify()?;db.execute("INSERT INTO search_chunks VALUES(?1,?2,?3,?4)",params![id,start as i64,field,part]).map_err(|e|e.to_string())?;}}}
    #[cfg(feature="test-hook")] if let Some(dir)=std::env::var_os("ATLAS_TEST_SEARCH_STAGE_BARRIER"){let dir=Path::new(&dir);std::fs::write(dir.join("ready"),stage.path.file_name().ok_or("invalid stage")?.as_encoded_bytes()).map_err(|e|e.to_string())?;while !dir.join("go").exists(){std::thread::sleep(std::time::Duration::from_millis(10));}}verify()?;
    if source.semantic_mutation_token()?!=source_token{return Err("Пространство изменилось во время подготовки поиска".into())}
   }
  }
- for (table,sql) in [("objects","SELECT rowid,id,title FROM objects WHERE rowid>?1 ORDER BY rowid LIMIT 1"),("trash","SELECT rowid,id,'' FROM trash WHERE rowid>?1 ORDER BY rowid LIMIT 1")]{let mut cursor=0i64;loop{use rusqlite::OptionalExtension;let row:Option<(i64,String,String)>=source.db.query_row(sql,[cursor],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;let Some((rowid,id,title))=row else{break};cursor=rowid;verify()?;if table=="objects"{db.execute("INSERT INTO objects VALUES(?1,?2)",params![id,title]).map_err(|e|e.to_string())?;}else{db.execute("INSERT INTO trash VALUES(?1)",[id]).map_err(|e|e.to_string())?;}if source.semantic_mutation_token()?!=source_token{return Err("Пространство изменилось во время подготовки поиска".into())}}}
+ for (table,sql) in [("objects","SELECT rowid,id,title FROM objects WHERE rowid>?1 ORDER BY rowid LIMIT 1"),("trash","SELECT rowid,id,'' FROM trash WHERE rowid>?1 ORDER BY rowid LIMIT 1")]{let mut cursor=0i64;loop{use rusqlite::OptionalExtension;let row:Option<(i64,String,String)>=source.db.query_row(sql,[cursor],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;let Some((rowid,id,title))=row else{break};cursor=rowid;verify()?;if table=="objects"{db.execute("INSERT OR REPLACE INTO objects VALUES(?1,?2)",params![id,title]).map_err(|e|e.to_string())?;}else{db.execute("INSERT OR IGNORE INTO trash VALUES(?1)",[id]).map_err(|e|e.to_string())?;}if source.semantic_mutation_token()?!=source_token{return Err("Пространство изменилось во время подготовки поиска".into())}}}
  if source.semantic_mutation_token()?!=source_token{return Err("Пространство изменилось во время подготовки поиска".into())}
  let current=std::fs::symlink_metadata(stage.path()).map_err(|e|e.to_string())?;if !current.is_file()||(current.dev(),current.ino())!=stage.owned{return Err("Файл индекса изменился".into())}
  verify()?;let check:String=db.query_row("PRAGMA quick_check",[],|r|r.get(0)).map_err(|e|e.to_string())?;if check!="ok"{return Err("Подготовленный индекс повреждён".into())}
@@ -219,4 +264,47 @@ pub fn search_published_db(source:&Vault,db:&Connection,query:&str,ids:Option<&[
  let scope=source.search_scope(ids.map(|items|items.to_vec()))?;
  let results=atlas_native_storage_contract::search::lexical(db,query,scope.as_deref(),limit).map_err(|e|e.to_string())?;
  if source.semantic_mutation_token()?!=token||!source.pending_search_updates(1)?.is_empty(){return Err("Поисковый индекс ещё обновляется".into())}Ok(results)
+}
+#[cfg(test)] mod large_replay_tests {
+ use super::*;
+ #[test] #[ignore = "resource-intensive integration verification"] fn large_replay_is_atomic_and_keeps_fts_semantics(){
+  let root=std::env::temp_dir().join(format!("atlas-large-replay-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();
+  let mut source=Vault::create(&root.join("source"),"secret").unwrap();source.put_note("n","title","old").unwrap();source.enable_search_journal().unwrap();
+  {let tx=source.db.transaction().unwrap();crate::search_content::convert(&tx).unwrap();tx.commit().unwrap();}
+  let mut text="alpha ordinary words ".repeat((33*1024*1024)/21+1);text.truncate(33*1024*1024);text.push_str(" tailmarker");
+  source.db.execute("UPDATE search_index SET body=?1 WHERE id='n'",[&text]).unwrap();drop(text);
+  let db=Vault::connect(&root.join("derived"),"secret").unwrap();db.execute_batch("CREATE TABLE objects(id TEXT PRIMARY KEY,title TEXT NOT NULL);CREATE TABLE trash(id TEXT PRIMARY KEY);CREATE VIRTUAL TABLE search_index USING fts5(id UNINDEXED,title,body,description);CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content);CREATE TABLE atlas_fts_applied(id TEXT PRIMARY KEY,generation INTEGER NOT NULL);INSERT INTO objects VALUES('n','old');INSERT INTO search_index VALUES('n','old','oldmarker','');").unwrap();
+  let token=source.semantic_mutation_token().unwrap();let calls=std::cell::Cell::new(0);let result=replay_large_note(&source,&db,"n",1,token,&mut ||{calls.set(calls.get()+1);if calls.get()>2 {Err("cancelled".into())} else {Ok(())}});assert_eq!(result.unwrap_err(),"cancelled");
+  let old:i64=db.query_row("SELECT count(*) FROM search_index WHERE search_index MATCH 'oldmarker'",[],|r|r.get(0)).unwrap();assert_eq!(old,1);
+  // A concurrent source change must never publish the now-stale staged copy.
+  let external=Vault::connect(&root.join("source"),"secret").unwrap();let changed=std::cell::Cell::new(false);
+  let race=replay_large_note(&source,&db,"n",1,token,&mut ||{if !changed.replace(true){external.execute("UPDATE objects SET title='changed' WHERE id='n'",[]).map_err(|e|e.to_string())?;}Ok(())});assert!(race.is_err());
+  let old:i64=db.query_row("SELECT count(*) FROM search_index WHERE search_index MATCH 'oldmarker'",[],|r|r.get(0)).unwrap();assert_eq!(old,1);drop(external);let token=source.semantic_mutation_token().unwrap();
+  replay_large_note(&source,&db,"n",1,token,&mut ||Ok(())).unwrap();let matches:i64=db.query_row("SELECT count(*) FROM search_index WHERE search_index MATCH 'alpha AND tailmarker'",[],|r|r.get(0)).unwrap();assert_eq!(matches,1);let chunks:i64=db.query_row("SELECT count(*) FROM search_chunks WHERE object_id='n'",[],|r|r.get(0)).unwrap();assert!(chunks>1000);
+  // A full rebuild must use the same bounded path and keep the distant-word query.
+  let stage=build_search_stage(&source,&root,"secret").unwrap();let rebuilt=connect_disposable(&stage.file,"secret").unwrap();let matches:i64=rebuilt.query_row("SELECT count(*) FROM search_index WHERE search_index MATCH 'alpha AND tailmarker'",[],|r|r.get(0)).unwrap();assert_eq!(matches,1);drop(rebuilt);
+  // The published encrypted file stays usable after a byte-for-byte copy.
+  let copied=root.join("copied-index");std::fs::copy(stage.path(),&copied).unwrap();let reopened=Vault::connect(&copied,"secret").unwrap();let matches:i64=reopened.query_row("SELECT count(*) FROM search_index WHERE search_index MATCH 'alpha AND tailmarker'",[],|r|r.get(0)).unwrap();assert_eq!(matches,1);drop(reopened);drop(stage);
+  drop(db);drop(source);std::fs::remove_dir_all(root).unwrap();
+ }
+}
+#[cfg(test)] mod hundred_mib_replay_test {
+ use super::*;
+ fn replay_source(bytes:usize, kind:&str, long_word:bool) {
+  let root=std::env::temp_dir().join(format!("atlas-100m-replay-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();
+  let mut source=Vault::create(&root.join("source"),"secret").unwrap();source.put_note("n","title","old").unwrap();source.enable_search_journal().unwrap();{let tx=source.db.transaction().unwrap();crate::search_content::convert(&tx).unwrap();tx.commit().unwrap();}
+  source.db.execute("UPDATE objects SET kind=?1 WHERE id='n'",[kind]).unwrap();let mut text=if long_word{format!("alpha {}", "z".repeat(bytes-17))}else{let mut text="alpha ordinary words ".repeat(bytes/21+1);text.truncate(bytes-11);text};text.push_str(" tailmarker");assert_eq!(text.len(),bytes);source.db.execute("UPDATE search_index SET body=?1 WHERE id='n'",[&text]).unwrap();drop(text);
+  let db=Vault::connect(&root.join("derived"),"secret").unwrap();db.execute_batch("CREATE TABLE objects(id TEXT PRIMARY KEY,title TEXT NOT NULL);CREATE TABLE trash(id TEXT PRIMARY KEY);CREATE VIRTUAL TABLE search_index USING fts5(id UNINDEXED,title,body,description);CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content);CREATE TABLE atlas_fts_applied(id TEXT PRIMARY KEY,generation INTEGER NOT NULL);").unwrap();
+  let token=source.semantic_visible_token().unwrap();let start=std::time::Instant::now();replay_large_note(&source,&db,"n",1,token,&mut ||Ok(())).unwrap();let matches:i64=db.query_row("SELECT count(*) FROM search_index WHERE search_index MATCH 'alpha AND tailmarker'",[],|r|r.get(0)).unwrap();assert_eq!(matches,1);let mut usage=unsafe{std::mem::zeroed::<libc::rusage>()};assert_eq!(unsafe{libc::getrusage(libc::RUSAGE_SELF,&mut usage)},0);eprintln!("bytes={bytes} elapsed_seconds={:.3} peak_rss_bytes={} cpu_seconds={:.3}",start.elapsed().as_secs_f64(),usage.ru_maxrss,usage.ru_utime.tv_sec as f64+usage.ru_utime.tv_usec as f64/1e6+usage.ru_stime.tv_sec as f64+usage.ru_stime.tv_usec as f64/1e6);drop(db);drop(source);std::fs::remove_dir_all(root).unwrap();
+ }
+ #[test] #[ignore = "resource-intensive boundary verification"] fn hundred_mib_note_is_indexed(){replay_source(100*1024*1024,"note",false)}
+ #[test] #[ignore = "resource-intensive boundary verification"] fn hundred_mib_single_word_is_indexed(){replay_source(100*1024*1024,"note",true)}
+ #[test] #[ignore = "resource-intensive boundary verification"] fn file_over_hundred_mib_is_indexed(){replay_source(101*1024*1024,"file",false)}
+}
+#[cfg(test)] mod long_word_cancel_test {
+ use super::*;
+ #[test] fn cancellation_is_checked_while_reading_a_long_word(){
+  let root=std::env::temp_dir().join(format!("atlas-cancel-word-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();let mut source=Vault::create(&root.join("source"),"secret").unwrap();source.put_note("n","title","old").unwrap();source.enable_search_journal().unwrap();{let tx=source.db.transaction().unwrap();crate::search_content::convert(&tx).unwrap();tx.commit().unwrap();}let text="z".repeat(1024*1024);source.db.execute("UPDATE search_index SET body=?1 WHERE id='n'",[&text]).unwrap();drop(text);
+  let db=Vault::connect(&root.join("derived"),"secret").unwrap();db.execute_batch("CREATE TABLE objects(id TEXT PRIMARY KEY,title TEXT NOT NULL);CREATE TABLE trash(id TEXT PRIMARY KEY);CREATE VIRTUAL TABLE search_index USING fts5(id UNINDEXED,title,body,description);CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content);CREATE TABLE atlas_fts_applied(id TEXT PRIMARY KEY,generation INTEGER NOT NULL);INSERT INTO objects VALUES('n','old');INSERT INTO search_index VALUES('n','old','oldmarker','');").unwrap();let token=source.semantic_visible_token().unwrap();let mut checks=0;let result=replay_large_note(&source,&db,"n",1,token,&mut ||{checks+=1;if checks>17{Err("cancelled while reading".into())}else{Ok(())}});assert_eq!(result.unwrap_err(),"cancelled while reading");assert_eq!(checks,18);let old:i64=db.query_row("SELECT count(*) FROM search_index WHERE search_index MATCH 'oldmarker'",[],|r|r.get(0)).unwrap();assert_eq!(old,1);drop(db);drop(source);std::fs::remove_dir_all(root).unwrap();
+ }
 }

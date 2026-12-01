@@ -21,7 +21,7 @@ pub(crate) fn one_edit(a: &[char], b: &[char]) -> bool {
 fn variants(db: &Connection, words: &[String]) -> rusqlite::Result<Vec<String>> {
     db.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS temp.atlas_search_vocabulary USING fts5vocab(main, search_chunks, row)")?;
     let mut candidates = Vec::new();
-    let mut stmt = db.prepare("SELECT term, doc FROM temp.atlas_search_vocabulary WHERE term >= ?1 AND term < ?2")?;
+    let mut stmt = db.prepare("SELECT term, doc FROM temp.atlas_search_vocabulary WHERE term >= ?1 AND term < ?2 AND length(term) <= ?3")?;
     for word in words.iter().take(16) {
         let word = word.to_lowercase();
         let w: Vec<char> = word.chars().collect();
@@ -42,7 +42,7 @@ fn variants(db: &Connection, words: &[String]) -> rusqlite::Result<Vec<String>> 
         let mut matches: Vec<(i64, String)> = Vec::new();
         for prefix in prefixes {
             let upper = format!("{}{}", prefix, char::MAX);
-            let mut rows = stmt.query([&prefix, &upper])?;
+            let mut rows = stmt.query(rusqlite::params![prefix, upper, w.len() as i64 + 1])?;
             while let Some(row) = rows.next()? {
                 let term: String = row.get(0)?;
                 let chars: Vec<char> = term.chars().collect();
@@ -118,6 +118,7 @@ pub fn fuse(lexical: Vec<Value>, semantic: Vec<Value>) -> Vec<Value> {
 #[cfg(test)] mod tests {
  use super::*;
  #[test] fn edits() {for (a,b) in [("превет","привет"),("привт","привет"),("приивет","привет"),("пирвет","привет"),("zearch","search")] {assert!(one_edit(&a.chars().collect::<Vec<_>>(),&b.chars().collect::<Vec<_>>()));} assert!(!one_edit(&['a','b','c'],&['x','y','z']));}
+ #[test] fn vocabulary_nul_separator_preserves_typo_search(){let db=Connection::open_in_memory().unwrap();db.execute_batch("CREATE TABLE objects(id TEXT,title TEXT);CREATE TABLE trash(id TEXT);CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content);INSERT INTO objects VALUES('1','note');").unwrap();db.execute("INSERT INTO search_chunks VALUES('1',0,'body',?1)",["before\0индексация"]).unwrap();assert_eq!(lexical(&db,"индксация",None,10).unwrap().len(),1);}
  #[test] fn vocabulary_typo_positions() {let db=Connection::open_in_memory().unwrap();db.execute_batch("CREATE TABLE objects(id TEXT,title TEXT); CREATE TABLE trash(id TEXT); CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content); INSERT INTO objects VALUES('1','one'); INSERT INTO search_chunks VALUES('1',0,'body','индексация');").unwrap();for q in ["йндексация","нидексация","индксация","индексацияя","индексацич"] {assert_eq!(lexical(&db,q,None,128).unwrap().len(),1,"{q}");}}
  #[test] fn typo_with_common_word_is_not_lost() {let db=Connection::open_in_memory().unwrap();db.execute_batch("CREATE TABLE objects(id TEXT,title TEXT); CREATE TABLE trash(id TEXT); CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content);").unwrap();for i in 0..160 {let id=i.to_string(); db.execute("INSERT INTO objects VALUES(?1,?1)",[&id]).unwrap();db.execute("INSERT INTO search_chunks VALUES(?1,0,'body','как')",[&id]).unwrap();}for (id,text) in [("matched","как индексация"),("exact","как индексацтя")] {db.execute("INSERT INTO objects VALUES(?1,?1)",[id]).unwrap();db.execute("INSERT INTO search_chunks VALUES(?1,0,'body',?2)",rusqlite::params![id,text]).unwrap();}let rows=lexical(&db,"как индексацтя",None,128).unwrap();assert_eq!(rows[0]["id"],"exact");assert!(rows.iter().any(|r|r["id"]=="matched"),"relevant corrected word omitted");assert!(rows.iter().position(|r|r["id"]=="matched").unwrap()<10);}
  #[test] fn lexical_typo_and_exact_first() {let db=Connection::open_in_memory().unwrap(); db.execute_batch("CREATE TABLE objects(id TEXT,title TEXT); CREATE TABLE trash(id TEXT); CREATE VIRTUAL TABLE search_chunks USING fts5(object_id UNINDEXED,start UNINDEXED,field UNINDEXED,content); INSERT INTO objects VALUES('1','one'),('2','two'); INSERT INTO search_chunks VALUES('1',0,'body','привет мир'),('2',0,'body','превет мир');").unwrap(); let r=lexical(&db,"превет",None,128).unwrap(); assert_eq!(r[0]["id"],"2");assert!(r.iter().any(|x|x["id"]=="1")); let r=lexical(&db,"зривет",Some(&["1".into()]),128).unwrap();assert_eq!(r.len(),1);}

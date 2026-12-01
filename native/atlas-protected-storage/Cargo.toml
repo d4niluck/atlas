@@ -21,3 +21,6 @@ agent-write=["owner-leases","atlas-native-storage-contract/agent-write"]
 agent-upload=["atlas-native-storage-contract/agent-upload"]
 owner-leases=["atlas-native-storage-contract/owner-leases"]
 test-hook=["atlas-native-storage-contract/test-hook"]
+
+[dev-dependencies]
+atlas-joined-probe={path="../atlas-joined-probe"}

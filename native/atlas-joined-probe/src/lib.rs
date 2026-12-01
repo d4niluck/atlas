@@ -1,3 +1,5 @@
+mod chunk_cursor;
+pub mod semantic_segments;
 pub mod protected_overlay;
 mod chunk;
 pub fn worker_chunks(text:&str)->Vec<serde_json::Value>{chunk::chunks(text,1000)}
@@ -9,6 +11,9 @@ pub trait IndexEncoder {
  fn identity(&self)->&str; fn alternate_identity(&self)->&str; fn diagnostic(&self)->&str; fn matches_identity(&self,value:&str)->bool;
  fn supports_images(&self)->bool; fn encode(&self,text:&str,query:bool)->Result<Vec<f32>,String>;
  fn encode_image(&self,bytes:&[u8],mime:&str)->Result<Vec<f32>,String>;
+ /// Hidden objects may retain an existing vector but must not start new inference.
+ fn reuse_only(&self,_text:&str)->Result<Option<Vec<f32>>,String>{Ok(None)}
+ fn reuse_image_only(&self,_bytes:&[u8],_mime:&str)->Result<Option<Vec<f32>>,String>{Ok(None)}
 }
 impl IndexEncoder for Encoder {
  fn identity(&self)->&str {Encoder::identity(self)} fn alternate_identity(&self)->&str {Encoder::alternate_identity(self)} fn diagnostic(&self)->&str {Encoder::diagnostic(self)}
@@ -23,7 +28,6 @@ use std::{io::Read,path::Path};
 
 fn digest(path:&Path)->Result<String,String>{let mut file=std::fs::File::open(path).map_err(|e|e.to_string())?;let mut h=Sha256::new();let mut buf=[0u8;65536];loop{let n=file.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break}h.update(&buf[..n]);}Ok(format!("{:x}",h.finalize()))}
 
-fn split(text:&str)->Result<Vec<Value>,String>{Ok(chunk::chunks(text,1000))}
 
 /// Only document text and descriptions are embedded; titles remain metadata.
 pub fn embedding_text<'a>(_field:&str,_title:&str,text:&'a str)->&'a str{text}
@@ -44,7 +48,7 @@ impl MemoryBuilder {
  pub fn new(model:&impl IndexEncoder,previous:Option<(&Index,&Value)>)->Result<Self,String>{let mut cache=std::collections::HashMap::new();if let Some((old,meta))=previous {if meta["key"].as_str().is_some_and(|x|model.matches_identity(x)){if let Some(rows)=meta["records"].as_array(){if old.count()==rows.len() as i64&&rows.len()<=16000 {for (i,row) in rows.iter().enumerate(){if let Some(hash)=row["input_hash"].as_str(){cache.insert(hash.to_owned(),Box::new(old.reconstruct(i as i64).map_err(str::to_string)?));}}}}}}Ok(Self{index:Index::new().map_err(str::to_string)?,records:Vec::new(),cache,encoded_count:0,metadata_bytes:0})}
  fn add(&mut self,model:&impl IndexEncoder,text:&str,row:Value,should_continue:&impl Fn()->bool)->Result<(),String>{let(vector_limit,metadata_limit)=memory_limits();if self.records.len()>=vector_limit{return Err("Смысловой поиск ограничен 16 000 фрагментов".into())}let n=serde_json::to_vec(&row).map_err(|_|"invalid record")?.len();if self.metadata_bytes.saturating_add(n).saturating_add(80)>metadata_limit{return Err("Метаданные смыслового поиска превышают 32 МиБ".into())}let(vector,key)=encode_cached(model,text,&mut self.cache,&mut self.encoded_count,should_continue)?;let mut row=row;row["input_hash"]=json!(key);self.index.add(&[vector]).map_err(str::to_string)?;self.metadata_bytes+=n+80;self.records.push(row);Ok(())}
  pub fn push(&mut self,model:&impl IndexEncoder,doc:&Source<'_>,should_continue:&impl Fn()->bool)->Result<(),String>{self.push_progress(model,doc,should_continue,&|_,_,_|{})}
- pub fn push_progress(&mut self,model:&impl IndexEncoder,doc:&Source<'_>,should_continue:&impl Fn()->bool,progress:&impl Fn(&str,usize,usize))->Result<(),String>{for(field,text)in [("body",doc.body),("description",doc.description)]{if text.trim().is_empty(){continue}let pieces=chunk::chunks_cancellable(text,1000,should_continue)?;let total=pieces.len();progress(doc.title,0,total);for (completed,c) in pieces.into_iter().enumerate(){if !should_continue(){return Err("indexing cancelled".into())}let fragment=c["text"].as_str().ok_or("missing text")?;self.add(model,embedding_text(field,doc.title,fragment),json!({"id":doc.id,"title":doc.title,"field":field,"text":fragment,"start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}),should_continue)?;progress(doc.title,completed+1,total);}}Ok(())}
+ pub fn push_progress(&mut self,model:&impl IndexEncoder,doc:&Source<'_>,should_continue:&impl Fn()->bool,progress:&impl Fn(&str,usize,usize))->Result<(),String>{for(field,text)in [("body",doc.body),("description",doc.description)]{if text.trim().is_empty(){continue}let mut count=chunk_cursor::Cursor::new(text,1000);let mut total=0;let(vector_limit,_)=memory_limits();while count.next(should_continue)?.is_some(){total+=1;if self.records.len().saturating_add(total)>vector_limit{return Err("Смысловой поиск ограничен 16 000 фрагментов".into())}}progress(doc.title,0,total);let mut pieces=chunk_cursor::Cursor::new(text,1000);let mut completed=0;while let Some(c)=pieces.next(should_continue)?{if !should_continue(){return Err("indexing cancelled".into())}let fragment=c["text"].as_str().ok_or("missing text")?;self.add(model,embedding_text(field,doc.title,fragment),json!({"id":doc.id,"title":doc.title,"field":field,"text":fragment,"start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}),should_continue)?;completed+=1;progress(doc.title,completed,total);}}Ok(())}
  pub fn push_image(&mut self,model:&impl IndexEncoder,id:&str,title:&str,bytes:&[u8],mime:&str)->Result<(),String>{
   let(vector_limit,metadata_limit)=memory_limits();
   if self.records.len()>=vector_limit{return Err("Смысловой поиск ограничен 16 000 фрагментов".into())}

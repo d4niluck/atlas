@@ -1,0 +1,4 @@
+#[test]
+fn checks_note_metadata_without_reading_content(){
+ let root=std::env::temp_dir().join(format!("atlas-note-exists-{}",uuid::Uuid::new_v4()));atlas_native_storage_contract::create_workspace(&root).unwrap();let args=|action:&str,tail:Vec<String>|{let mut v=vec!["atlas".to_string(),action.into(),root.to_string_lossy().to_string()];v.extend(tail);v};let id=atlas_native_storage_contract::execute(&args("create-note",vec!["title".into(),"body".into()])).unwrap()["id"].as_str().unwrap().to_string();let path=root.join("notes").join(format!("{id}.md"));std::fs::write(&path,[0xff,0xff]).unwrap();assert_eq!(atlas_native_storage_contract::execute(&args("note-exists",vec![id.clone()])).unwrap()["exists"],true);std::fs::remove_file(path).unwrap();assert!(atlas_native_storage_contract::execute(&args("note-exists",vec![id])).is_err());std::fs::remove_dir_all(root).unwrap();
+}
