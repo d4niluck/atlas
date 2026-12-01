@@ -100,7 +100,7 @@ impl ProtectedWorker {
  }
  pub fn dispatch_with_confirmation(&mut self, command:&Value,confirm:&mut dyn FnMut()->Result<(),String>)->Result<Value,String> {
   let action=command["action"].as_str().ok_or("invalid action")?;
-  #[cfg(any(feature="agent-write",feature="test-hook"))] {self.retired_note_jobs.retain(|job|!job.finished());self.retired_patch_jobs.retain(|job|!job.finished());}let result=self.dispatch_inner(command,confirm);
+  #[cfg(any(feature="agent-write",feature="test-hook"))] {self.retired_note_jobs.retain(|job|!job.finished());self.retired_patch_jobs.retain(|job|!job.finished());}let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);let result=loop{let result=self.dispatch_inner(command,confirm);let retry=matches!(action,"create-note"|"board-rescue"|"register-rescue-session"|"save-rescue-draft"|"delete-rescue-draft"|"clear-empty-rescue-session"|"list-rescue-drafts"|"get-rescue-draft"|"save-note-draft"|"get-note-draft"|"clear-note-draft"|"update-note")&&matches!(&result,Err(error) if error.contains("database is locked")||error.contains("database is busy"));if retry&&std::time::Instant::now()<deadline{std::thread::sleep(std::time::Duration::from_millis(25));continue}break result};
   if result.is_ok()&&matches!(action,"unlock"|"close"|"export-resume"|"upload-finish"|"agent-upload-finish"|"agent-note-upload-finish"|"agent-note-prepare-publish"|"owner-patch-prepare-publish"|"agent-create-note"|"create-note"|"recover-note-drafts"|"update-note"|"put-note"|"rename-file"|"undo-created"|"delete-objects"|"restore-objects"|"set-description"){self.source_epoch=self.source_epoch.wrapping_add(1);}
   result
  }
@@ -314,6 +314,14 @@ impl Drop for ProtectedWorker {fn drop(&mut self){self.migration_active.store(fa
 
 #[cfg(test)] mod tests {
  use super::*;
+ #[test] fn protected_external_retries_busy_note_creation_without_duplicates(){
+  let dir=std::env::temp_dir().join(format!("atlas-rescue-busy-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&dir).unwrap();
+  let path=dir.join("workspace.atlas");let vault=Vault::create(&path,"secret").unwrap();vault.set_workspace_name("test").unwrap();drop(vault);
+  std::fs::write(dir.join(".atlas-protected"),b"atlas-protected-v1").unwrap();std::fs::write(dir.join(".workspace.json"),r#"{"name":"test","protected":true}"#).unwrap();
+  let guard=Arc::new(crate::protected_external_guard::ProtectedExternalGuard::acquire(std::fs::File::open(&dir).unwrap(),&dir).unwrap());let mut worker=ProtectedWorker::new(&dir,guard);worker.dispatch(&json!({"action":"unlock","password":"secret"})).unwrap();
+  let (tx,rx)=std::sync::mpsc::channel();let path2=path.clone();let lock=std::thread::spawn(move||{let db=rusqlite::Connection::open(path2).unwrap();db.pragma_update(None,"key","secret").unwrap();db.execute_batch("BEGIN EXCLUSIVE").unwrap();tx.send(()).unwrap();std::thread::sleep(std::time::Duration::from_millis(300));db.execute_batch("COMMIT").unwrap();});rx.recv().unwrap();
+  let note=worker.dispatch(&json!({"action":"create-note","args":["test","body"]})).unwrap();assert!(note["id"].is_string());lock.join().unwrap();let board=worker.dispatch(&json!({"action":"get-board","args":[]})).unwrap();assert_eq!(board["objects"].as_array().unwrap().len(),1);drop(worker);std::fs::remove_dir_all(dir).unwrap();
+ }
  #[test] fn migration_blocks_index_commit_without_blocking_board() {
   let dir=std::env::temp_dir().join(format!("atlas-migration-index-gate-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&dir).unwrap();
   let mut vault=Vault::create(&dir.join("workspace.atlas"),"secret").unwrap();vault.set_workspace_name("test").unwrap();vault.put_note("note","Title","Body").unwrap();drop(vault);

@@ -1,0 +1,2 @@
+.overlay.board-recovery-overlay{z-index:1000}
+.editor.board-recovery-dialog{width:min(720px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto}
