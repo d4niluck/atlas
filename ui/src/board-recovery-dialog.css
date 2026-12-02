@@ -1,2 +1,21 @@
-.overlay.board-recovery-overlay{z-index:1000}
-.editor.board-recovery-dialog{width:min(720px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto}
+.overlay.board-recovery-overlay { z-index: 1000; padding: 16px; }
+.editor.index-stop-dialog.board-recovery-dialog {
+  width: min(720px, 100%); max-height: calc(100dvh - 32px); height: auto;
+  overflow: auto; padding: 28px; gap: 18px; line-height: 1.5;
+}
+.board-recovery-dialog h2 { margin: 0; font-size: 22px; line-height: 1.25; }
+.board-recovery-dialog p { margin: 0; }
+.editor.board-recovery-dialog button { margin: 0; padding: 9px 14px; border-radius: 9px; line-height: 1.35; }
+.board-recovery-dialog button:focus-visible { outline: 3px solid #d1b4ff; outline-offset: 2px; }
+.board-recovery-copy { display: flex; flex-direction: column; gap: 16px; padding: 18px; border: 1px solid #655a70; border-radius: 12px; }
+.board-recovery-copy > div:not(.board-recovery-copy-actions) { display: flex; flex-direction: column; gap: 16px; }
+.board-recovery-copy > div:not(.board-recovery-copy-actions) > p:has(button) { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.board-recovery-count { font-weight: 650; }
+.board-recovery-copy-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; }
+.board-recovery-close { align-self: center; min-width: 140px; }
+.board-recovery-error { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 9px; background: #6a303b; color: #fff; }
+.board-recovery-error button { flex: 0 0 auto; padding: 0 5px; background: transparent; border: 0; }
+:root[data-theme=light] .board-recovery-copy { border-color: #d8cce2; }
+:root[data-theme=light] .board-recovery-error { background: #f9e3e8; color: #79243a; }
+:root[data-theme=light] .board-recovery-error button { background: transparent; color: inherit; border: 0; }
+@media (max-width: 480px) { .editor.index-stop-dialog.board-recovery-dialog { padding: 18px; } .board-recovery-copy { padding: 14px; } }
