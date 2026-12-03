@@ -22,7 +22,6 @@ pub fn dispatch(root:&Path,method:&str,id:Option<&str>,body:Option<Value>)->Resu
  }
 }
 
-#[cfg(any(feature="test-hook",feature="agent-search",feature="agent-upload"))]
 pub fn identity(root:&Path,token:&str)->Option<String>{
  let db=Connection::open_with_flags(root.join(".atlas-agent-profiles.sqlite3"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY|rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW).ok()?;
  let digest=format!("{:x}",Sha256::digest(token.as_bytes()));

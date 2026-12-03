@@ -74,3 +74,33 @@ pub fn serve(socket:AgentSocket,handle:impl Fn(AgentRequest)+Send+Sync+'static){
 
 #[cfg(test)]
 pub(crate) fn parse_test(client:UnixStream)->Result<AgentRequest,Box<dyn std::error::Error>> { parse(client) }
+
+// Do not hold the revocation gate while waiting for a slow receiver.
+fn guarded_file_write(socket:&mut UnixStream,mut bytes:&[u8],allowed:&impl Fn()->bool,overall:Instant)->std::io::Result<()>{
+ let mut deadline=Instant::now()+Duration::from_secs(300);
+ while !bytes.is_empty(){
+  if Instant::now()>=overall{return Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"Download deadline"))}
+  let gate=crate::agent_profiles::publication_gate().lock().map_err(|_|std::io::Error::other("Unavailable"))?;
+  if !allowed(){return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Forbidden"))}
+  let written=socket.write(bytes);drop(gate);
+  match written{Ok(0)=>return Err(std::io::Error::new(std::io::ErrorKind::WriteZero,"Disconnected")),Ok(n)=>{bytes=&bytes[n..];deadline=Instant::now()+Duration::from_secs(300)},Err(e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::Interrupted)=>{let remaining=deadline.min(overall).saturating_duration_since(Instant::now());if remaining.is_zero(){return Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"Receiver stalled"))}let mut item=libc::pollfd{fd:socket.as_raw_fd(),events:libc::POLLOUT,revents:0};let n=unsafe{libc::poll(&mut item,1,remaining.as_millis().min(1000) as i32)};if n<0&&std::io::Error::last_os_error().kind()!=std::io::ErrorKind::Interrupted{return Err(std::io::Error::last_os_error())}},Err(e)=>return Err(e)}
+ }Ok(())
+}
+// A final verification byte lets the client discard an interrupted or stale download.
+pub fn answer_file(mut req:AgentRequest,mut input:impl Read,size:u64,revision:&str,prefix:&str,allowed:impl Fn()->bool,verified:impl Fn()->bool){
+ use sha2::{Digest,Sha256};let mut hash=Sha256::new();hash.update(prefix.as_bytes());let overall=Instant::now()+Duration::from_secs(4*3600);
+ let Ok(gate)=crate::agent_profiles::publication_gate().lock() else{return};if !allowed(){drop(gate);return answer(req,403,serde_json::json!({"error":"Forbidden"}))}drop(gate);
+ let header=format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",size.saturating_add(1));
+ if req.client.set_nonblocking(true).is_err()||guarded_file_write(&mut req.client,header.as_bytes(),&allowed,overall).is_err(){return}
+ let mut left=size;let mut buf=[0u8;65536];while left>0{let limit=left.min(buf.len() as u64) as usize;let n=match input.read(&mut buf[..limit]){Ok(0)|Err(_)=>return,Ok(n)=>n};hash.update(&buf[..n]);if guarded_file_write(&mut req.client,&buf[..n],&allowed,overall).is_err(){return}left-=n as u64;}
+ let success=format!("{:x}",hash.finalize())==revision&&verified();let _=guarded_file_write(&mut req.client,&[u8::from(success)],&allowed,overall);
+}
+
+pub fn answer_guarded(mut req:AgentRequest,value:serde_json::Value,allowed:impl Fn()->bool){
+ let payload=serde_json::to_vec(&value).unwrap_or_else(|_|b"{}".to_vec());
+ if payload.len()>8_000_000{return answer(req,413,serde_json::json!({"error":"Response too large"}))}
+ let header=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",payload.len());
+ if req.client.set_nonblocking(true).is_err(){return}let deadline=Instant::now()+Duration::from_secs(30);
+ if guarded_file_write(&mut req.client,header.as_bytes(),&allowed,deadline).is_err(){return}
+ let _=guarded_file_write(&mut req.client,&payload,&allowed,deadline);
+}
