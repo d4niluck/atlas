@@ -19,3 +19,13 @@
 :root[data-theme=light] .board-recovery-error { background: #f9e3e8; color: #79243a; }
 :root[data-theme=light] .board-recovery-error button { background: transparent; color: inherit; border: 0; }
 @media (max-width: 480px) { .editor.index-stop-dialog.board-recovery-dialog { padding: 18px; } .board-recovery-copy { padding: 14px; } }
+.board-recovery-dialog details summary { cursor: pointer; color: #d7bdfb; padding: 4px 0; }
+.board-recovery-details { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; }
+.board-recovery-details p { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.board-recovery-copy details .board-recovery-copy-actions { padding-top: 14px; }
+.board-recovery-confirm { display: flex; flex-direction: column; gap: 14px; padding: 18px; border: 1px solid #806b92; border-radius: 12px; background: #302d39; }
+.board-recovery-confirm h3 { margin: 0; }
+:root[data-theme=light] .board-recovery-dialog details summary { color: #654192; }
+:root[data-theme=light] .board-recovery-confirm { background: #f8f5fb; border-color: #bcaec9; }
+.board-recovery-main { display: flex; flex-direction: column; gap: 18px; }
+.board-recovery-confirm { position: fixed; z-index: 1002; left: 50%; top: 50%; transform: translate(-50%,-50%); width: min(440px,calc(100vw - 32px)); box-shadow: 0 0 0 100vmax #0009; }
