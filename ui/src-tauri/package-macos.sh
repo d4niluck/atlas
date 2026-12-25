@@ -4,8 +4,8 @@
 # Their exact versions and provenance are not verified: this is not a clean CI build.
 set -eu
 setopt pipefail
-if (( $# < 7 || $# > 10 )); then
-  print -u2 'Usage: package-macos.sh PROJECT_ROOT LLAMA_DIR PDFIUM_DIR NODE_MODULES_DIR OUTPUT_APP FAISS_SOURCE LLVM_SOURCE [NATIVE_TARGET_DIR [APP_TARGET_DIR [WHISPER_DIR]]]'
+if (( $# < 7 || $# > 10 && $# != 12 )); then
+  print -u2 'Usage: package-macos.sh PROJECT_ROOT LLAMA_DIR PDFIUM_DIR NODE_MODULES_DIR OUTPUT_APP FAISS_SOURCE LLVM_SOURCE [NATIVE_TARGET_DIR [APP_TARGET_DIR [WHISPER_DIR]]] [LLAMA_HEADERS ATLAS_ANE_MLMODELC]'
   exit 2
 fi
 project=${1:A}; llama_dir=${2:A}; pdfium_dir=${3:A}; node_modules_dir=${4:A}; output=${5:A}; faiss_source=${6:A}; llvm_source=${7:A}
@@ -62,6 +62,9 @@ cp "$src/native/atlas-faiss-rust/vendor/lib/libfaiss.dylib" "$res/libfaiss.dylib
 cp "$src/native/atlas-faiss-rust/vendor/lib/.dylibs/libomp.dylib" "$res/.dylibs/libomp.dylib"
 cp "$src/native/atlas-faiss-rust/vendor/LICENSE" "$src/native/atlas-faiss-rust/vendor/THIRD_PARTY_NOTICES" "$src/native/atlas-faiss-rust/vendor/lib/OPENMP-LICENSE.txt" "$res/licenses/faiss/"
 cp -R "$llama_dir/." "$res/llama/"
+if (( $# == 12 )); then
+  sh "$src/native/atlas-ane/build.sh" "$res/llama" "${11:A}" "${12:A}"
+fi
 mkdir -p "$res/whisper"
 cp -L "$whisper_dir/whisper-cli" "$res/whisper/"
 cp -L "$whisper_dir/"*.dylib "$res/whisper/"

@@ -1,3 +1,5 @@
+mod ane;
+pub use ane::available as ane_available;
 use std::{io::{Read, Write},  process::{Child,Command,Stdio}, thread, time::{Duration,Instant}};
 use sha2::{Digest,Sha256};
 use std::{fs::{File,OpenOptions},os::unix::{fs::{OpenOptionsExt,DirBuilderExt},net::UnixStream},path::PathBuf};
@@ -37,7 +39,7 @@ pub fn index_keys_compatible(left:&str,right:&str)->bool {
  let (left,li)=parse(left);let (right,ri)=parse(right);
  li==ri && VERIFIED.contains(&left) && VERIFIED.contains(&right)
 }
-pub struct Encoder { child: Child, address: PathBuf, identity: String, alternate_identity: String, diagnostic: String, key:KeyFile, images:bool }
+pub struct Encoder { ane:Option<ane::Channel>, child: Child, address: PathBuf, identity: String, alternate_identity: String, diagnostic: String, key:KeyFile, images:bool }
 
 pub struct Generator { child: Child, address: PathBuf, key:KeyFile }
 fn intermediate_retry_limit(reason:&str,requested:usize,available:usize)->Option<usize>{if reason!="length"{return None}let expanded=requested.saturating_mul(4).min(2048).min(available);(expanded>requested).then_some(expanded)}
@@ -182,6 +184,7 @@ fn normalize(v: &[f64]) -> Result<Vec<f32>,String> {
 }
 
 impl Encoder {
+ pub fn broken(&self)->bool { self.ane.as_ref().is_some_and(ane::Channel::broken) }
  #[cfg(feature="test-hook")] pub fn socket_path(&self)->&std::path::Path {&self.address}
  pub fn identity(&self)->&str {&self.identity}
  pub fn alternate_identity(&self)->&str {&self.alternate_identity}
@@ -192,6 +195,13 @@ impl Encoder {
     let mut hash=Sha256::new();
     let mut f=std::fs::File::open(model).map_err(|e|e.to_string())?;let mut buf=[0u8;65536];loop {remaining_search_time()?;let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break}hash.update(&buf[..n]);}
     let derive=|device:&str| {let mut h=hash.clone();h.update(format!("atlas-experiment-v2;chunk=1000;dim=512;l2;query=task: search result | query: ;document=title: none | text: ;body-input=text-only;{device};ctx=2048").as_bytes());format!("{:x}",h.finalize())};
+    if device=="ane" {
+        if format!("{:x}",hash.clone().finalize())!="68bae29d62fb8c7d23e98d21fd4662753ddd636e6b62b8a70dfe059a9844f216" {
+            return Err("Для ANE нужна оригинальная модель EmbeddingGemma 2 BF16".into())
+        }
+        let id=derive("ane-fp16-v1");
+        return Ok((id.clone(),id))
+    }
     let alternate=if device=="metal" {"cpu"} else {"metal"};Ok((derive(device),derive(alternate)))
  }
  pub fn model_identity(model:&str,device:&str)->Result<String,String>{Ok(Self::model_identities(model,device)?.0)}
@@ -202,9 +212,14 @@ impl Encoder {
     let mut binary_hash=Sha256::new();let mut bin=std::fs::File::open(exe).map_err(|e|e.to_string())?;loop {remaining_search_time()?;let n=bin.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break}binary_hash.update(&buf[..n]);}let diagnostic=format!("{:x}",binary_hash.finalize());
     let key=KeyFile::new()?;
     let address=key.dir.join("model.sock");
+    if device=="ane" {
+        if mmproj.is_some(){return Err("ANE поддерживает только текст".into())}
+        let (child,channel)=ane::start(exe,model)?;
+        return Ok(Self{ane:Some(channel),child,address,identity,alternate_identity,diagnostic,key,images:false})
+    }
     let mut command=Command::new(exe);clear_model_environment(&mut command);if let Some(path)=mmproj{command.args(["--mmproj",path]);}
     let child=command.args(["-m",model,"--embedding","--host",address.to_str().ok_or("invalid socket path")?,"--api-key-file",key.path.to_str().ok_or("invalid key path")?,"-ngl",if device=="metal" {"99"} else {"0"},"-c","2048","-b","2048","-ub","2048"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
-    let mut encoder=Self {child,address,identity,alternate_identity,diagnostic,key,images:mmproj.is_some()}; let start=Instant::now();
+    let mut encoder=Self {ane:None,child,address,identity,alternate_identity,diagnostic,key,images:mmproj.is_some()}; let start=Instant::now();
     while start.elapsed()<Duration::from_secs(30) {
        remaining_search_time()?;
        if encoder.child.try_wait().map_err(|e|e.to_string())?.is_some() {return Err("model process exited during startup".into());}
@@ -227,6 +242,7 @@ impl Encoder {
     normalize(&vector.map_err(str::to_string)?)
  }
  pub fn encode(&self,text:&str,query:bool)->Result<Vec<f32>,String>{
+    if let Some(channel)=&self.ane {return channel.encode(prompt(text,query))}
     let payload=serde_json::to_vec(&serde_json::json!({"input":prompt(text,query)})).map_err(|_|"invalid request")?;
     let response=request(&self.address,"/v1/embeddings",Some(&payload),Some(&self.key.token))?;
     let value:serde_json::Value=serde_json::from_slice(&response).map_err(|_|"invalid model response")?;

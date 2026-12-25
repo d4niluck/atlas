@@ -56,7 +56,7 @@ fn cleanup_generations(dir:&Path,current:&str)->std::io::Result<()> {
 struct ModelSlot { images:bool, enabled:bool, encoder:Option<Encoder>, exe:String, path:String, device:String, last_used:std::time::Instant }
 struct ModelGuard<'a>(std::sync::MutexGuard<'a,ModelSlot>, crate::model_queue::Permit<'a>);
 impl std::ops::Deref for ModelGuard<'_> {type Target=Encoder;fn deref(&self)->&Encoder {self.0.encoder.as_ref().expect("loaded encoder")}}
-impl Drop for ModelGuard<'_> {fn drop(&mut self){self.0.last_used=std::time::Instant::now();}}
+impl Drop for ModelGuard<'_> {fn drop(&mut self){if self.0.encoder.as_ref().is_some_and(Encoder::broken){self.0.encoder.take();}self.0.last_used=std::time::Instant::now();}}
 fn acquire<'a>(slot:&'a Mutex<ModelSlot>,queue:&'a crate::model_queue::ModelQueue)->Result<ModelGuard<'a>,String> {acquire_cancellable(slot,queue,||true)}
 fn acquire_cancellable<'a>(slot:&'a Mutex<ModelSlot>,queue:&'a crate::model_queue::ModelQueue,should_continue:impl Fn()->bool)->Result<ModelGuard<'a>,String> {acquire_model(slot,queue,should_continue,false)}
 fn acquire_model<'a>(slot:&'a Mutex<ModelSlot>,queue:&'a crate::model_queue::ModelQueue,should_continue:impl Fn()->bool,background:bool)->Result<ModelGuard<'a>,String> {let cancelled=||!should_continue()||atlas_llama_probe::remaining_search_time().is_err();let deadline=std::time::Instant::now()+std::time::Duration::from_secs(86400);let permit=(if background {queue.acquire_background(deadline,cancelled)} else {queue.acquire(deadline,cancelled)}).map_err(str::to_owned)?;let mut guard=loop {if !should_continue(){return Err("indexing cancelled".into())}match slot.try_lock(){Ok(g)=>break g,Err(std::sync::TryLockError::WouldBlock)=>{atlas_llama_probe::remaining_search_time()?;std::thread::sleep(std::time::Duration::from_millis(25))},Err(_)=>return Err("model unavailable".into())}};if !guard.enabled{return Err("Семантический поиск выключен".into())}if guard.encoder.is_none(){guard.encoder=Some((if guard.images {Encoder::start_device_with_images(&guard.exe,&guard.path,&guard.device,&std::path::Path::new(&guard.path).with_file_name("embeddinggemma-2-mmproj-q8.gguf").to_string_lossy())}else{Encoder::start_device(&guard.exe,&guard.path,&guard.device)}).map_err(|e|if guard.device=="metal"{format!("Не удалось запустить модель на GPU Apple. Выберите CPU в настройках. {e}")}else{e})?);}Ok(ModelGuard(guard,permit))}
@@ -78,6 +78,21 @@ struct State { force:bool, revision:u64, indexed:u64, error:Option<String>, proc
 pub struct SemanticService { identity:Arc<std::sync::RwLock<(String,String)>>, sender:mpsc::Sender<PathBuf>, states:Arc<Mutex<HashMap<PathBuf,State>>>, model:Arc<Mutex<ModelSlot>>, queue:Arc<crate::model_queue::ModelQueue>, enabled:Arc<std::sync::atomic::AtomicBool>, counter:Arc<AtomicU64>, model_epoch:Arc<AtomicU64>, cache_instance:uuid::Uuid }
 
 impl SemanticService {
+ // Use the same slot as indexing. If a real request got there first,
+ // it is already warming up the encoder and needs no competing process.
+ pub fn prepare_ane(&self) {
+    let weak=Arc::downgrade(&self.model);
+    std::thread::spawn(move || {
+        let Some(model)=weak.upgrade() else{return};
+        let Ok(mut slot)=model.try_lock() else{return};
+        if !slot.enabled || slot.device!="ane" || slot.images || slot.encoder.is_some(){return}
+        let Ok(encoder)=Encoder::start_device(&slot.exe,&slot.path,"ane") else{return};
+        if encoder.encode("Atlas",true).is_ok(){
+            slot.encoder=Some(encoder);
+            slot.last_used=std::time::Instant::now();
+        }
+    });
+ }
  pub fn cache_identity(&self)->String {format!("{}:{}",self.cache_instance,self.model_epoch.load(Ordering::Acquire))}
  pub fn reconfigure(&self,device:&str,enabled:bool)->Result<(),String>{self.reconfigure_model(None,device,enabled)}
  pub fn reconfigure_model(&self,path:Option<&str>,device:&str,enabled:bool)->Result<(),String>{let proposed=path.map(|p|Encoder::model_identities(p,device)).transpose()?;let compatible=proposed.as_ref().is_some_and(|p|self.worker_model_identity().map(|i|atlas_llama_probe::index_keys_compatible(i.split(':').next().unwrap_or(&i),&p.0)).unwrap_or(false));let will_change=proposed.as_ref().is_some_and(|p|self.worker_model_identity().map(|i|i.split(':').next()!=Some(p.0.as_str())).unwrap_or(true));if will_change {self.model_epoch.fetch_add(1,Ordering::AcqRel);let mut states=self.states.lock().map_err(|_|"state unavailable")?;for state in states.values_mut(){if !compatible||state.running{state.revision=self.counter.fetch_add(1,Ordering::Relaxed)+1;state.error=None;}}}let mut slot=self.model.lock().map_err(|_|"model unavailable")?;let path=path.unwrap_or(&slot.path).to_owned();let was_enabled=slot.enabled;let changed=slot.device!=device||slot.path!=path;if changed {let (mut identity,mut alternate)=match proposed{Some(pair)=>pair,None=>Encoder::model_identities(&path,device)?};if slot.images {identity.push_str(":vision-q8-v1");alternate.push_str(":vision-q8-v1");}*self.identity.write().map_err(|_|"model unavailable")?=(identity,alternate);}if changed||!enabled {slot.encoder.take();}slot.path=path;slot.device=device.to_owned();slot.enabled=enabled;self.enabled.store(enabled,Ordering::Release);drop(slot);if changed {let mut states=self.states.lock().map_err(|_|"state unavailable")?;for state in states.values_mut(){if !compatible||state.running{state.revision=self.counter.fetch_add(1,Ordering::Relaxed)+1;state.error=None;}}}if enabled&&(!was_enabled||changed) {let pending:Vec<_>=self.states.lock().map_err(|_|"state unavailable")?.iter().filter(|(_,s)|s.revision>s.indexed).map(|(p,_)|p.clone()).collect();for dir in pending {self.sender.send(dir).map_err(|e|e.to_string())?;}}Ok(())}
