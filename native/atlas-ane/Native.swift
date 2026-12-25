@@ -1,7 +1,7 @@
 import Foundation
 import CoreML
 
-enum Failure: Error {case vocab, length, table, output}
+enum Failure: Error {case vocab, length, table, output, invalidNorm}
 guard CommandLine.arguments.count == 3 else {exit(2)}
 let root=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
 let path=CommandLine.arguments[2]
@@ -20,6 +20,17 @@ func predict(_ text:String)throws->[Float] {
     guard len<=4_194_304 else {throw Failure.length}
     let count=Int(encode(text,Int32(len),&ids,2048))
     guard count>0,let n=[32, 192, 256, 416, 480, 576, 672, 800, 960, 1120, 1248, 1408, 1568, 1728, 1888, 2048].first(where:{$0>=count}) else {throw Failure.length}
+    do {
+        return try embedding(ids, count: count, length: n)
+    } catch Failure.invalidNorm where n == 32 || n == 192 || n == 416 {
+        // These graphs sum in FP16 before projection, which can overflow.
+        // Retry once with masked mean pooling over the same tokens. Final
+        // L2 normalization removes the constant scale from padding.
+        return try embedding(ids, count: count, length: n <= 192 ? 256 : 480)
+    }
+}
+
+func embedding(_ ids: [Int32], count: Int, length n: Int) throws -> [Float] {
     if models[n]==nil {
         let package=root.appendingPathComponent("AtlasANE.mlmodelc")
         config.functionName="length\(n)"
@@ -48,7 +59,7 @@ func predict(_ text:String)throws->[Float] {
     guard let key=output.featureNames.first, let y=output.featureValue(for:key)?.multiArrayValue,y.count==512 else {throw Failure.output}
     let values=(0..<512).map{y[$0].floatValue}
     let norm=sqrt(values.reduce(0.0){$0+Double($1)*Double($1)})
-    guard norm.isFinite,norm>0 else {throw Failure.output}
+    guard norm.isFinite,norm>0 else {throw Failure.invalidNorm}
     return values.map{Float(Double($0)/norm)}
 }
 
