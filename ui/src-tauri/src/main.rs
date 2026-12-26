@@ -167,8 +167,8 @@ fn main() {
         .setup(|app| { tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External("http://127.0.0.1:5173".parse()?)).disable_drag_drop_handler().title("Atlas")
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            // Wry adds this inset to the 14 pt button height for a 42 pt title bar.
-            .traffic_light_position(tauri::LogicalPosition::new(14., 28.))
+            // Center native buttons on the 21 pt tab midline, accounting for AppKit padding.
+            .traffic_light_position(tauri::LogicalPosition::new(14., 23.))
             .inner_size(1200.0,800.0).min_inner_size(520.0,380.0).build()?; #[cfg(target_os="macos")] menu_search::install(app,"http://127.0.0.1:5173".into())?; Ok(()) })
         .invoke_handler(tauri::generate_handler![menu_search::voice_microphone_prompt,voice::voice_get_quality, voice::voice_set_quality, voice::voice_model_status, voice::voice_repair_model, voice::voice_download_model, voice::voice_prepare,voice::voice_transcribe, voice::voice_cancel, models_intro_seen, dismiss_models_intro, select_workspace_directory, save_workspace_file, save_board_recovery_copy, open_external_url, download_model, model_download_status, download_q8_model, q8_model_download_status, download_vision_model, vision_model_download_status, download_rag_model, rag_model_download_status, download_rag_e4b_model, rag_e4b_model_download_status, download_nemotron_model, nemotron_model_download_status, prepare_restart, restart_atlas, menu_search::set_quick_search_mode, menu_search::show_main_window, menu_search::hide_quick_search, menu_search::open_quick_result, menu_search::take_quick_result, menu_search::request_atlas_exit, menu_search::take_atlas_exit_request, menu_search::finish_atlas_exit, menu_search::open_search_settings, menu_search::take_search_settings_request])
         .build(tauri::generate_context!()).expect("failed to start Atlas")
@@ -349,8 +349,8 @@ fn main() {
         WebviewWindowBuilder::new(app,"main",WebviewUrl::External(url)).disable_drag_drop_handler().title("Atlas")
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            // Wry adds this inset to the 14 pt button height for a 42 pt title bar.
-            .traffic_light_position(tauri::LogicalPosition::new(14., 28.))
+            // Center native buttons on the 21 pt tab midline, accounting for AppKit padding.
+            .traffic_light_position(tauri::LogicalPosition::new(14., 23.))
             .inner_size(1200.0,800.0).min_inner_size(520.0,380.0).on_navigation(move |url| url.scheme()=="http" && url.host_str()==Some("127.0.0.1") && url.port_or_known_default()==Some(port)).build()?;
         #[cfg(target_os="macos")] menu_search::install(app,origin)?;
         Ok(())
