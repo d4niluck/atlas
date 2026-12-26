@@ -1,0 +1,26 @@
+.folder-connect,.folder-layout button,.folder-layout select,.folder-layout input{font:inherit;color:inherit;background:transparent;border:1px solid #9487ae59;border-radius:8px;padding:8px 12px;cursor:pointer}
+.folder-layout{--folder-line:#9384aa40;display:flex;height:calc(100dvh - 44px);min-height:0;font-size:14px}
+.folder-layout aside{width:clamp(195px,25vw,370px);display:flex;flex-direction:column;border-right:1px solid var(--folder-line);background:#968abb09}
+.folder-layout aside>.folder-row,.folder-layout aside>small{padding:14px 16px}
+.folder-tree{overflow:auto;flex:1;padding:0 6px}
+.folder-layout .folder-tree button{display:block;text-align:left;width:100%;border:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:7px 8px;line-height:1.35}
+.folder-tree button span{display:inline-block;width:18px;color:#9691d6}
+.folder-layout button:hover,.folder-connect:hover{background:#9284c829}
+.folder-layout button[aria-pressed=true],.folder-layout button.primary{background:#625fb4;color:white}
+.folder-main{flex:1;min-width:0;padding:20px;overflow:auto;display:flex;flex-direction:column;gap:16px}
+.folder-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.folder-row strong{flex:1;min-width:70px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.folder-main>.folder-row:first-child button:last-child{margin-left:auto}
+.folder-layout input{cursor:text;flex:1;min-width:120px;padding:10px 12px}
+.folder-layout article{border-top:1px solid var(--folder-line);padding:16px 0}
+.folder-layout pre,.folder-answer{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.folder-main .chat-wrapper{min-height:300px;flex:1;display:flex;flex-direction:column}
+.folder-scope,.folder-layout aside small{font-size:13px;opacity:.85}
+.folder-scope button{padding:5px 9px;overflow:hidden;text-overflow:ellipsis;max-width:230px;white-space:nowrap}
+.folder-path{overflow-wrap:anywhere}
+.folder-estimate{display:grid;grid-template-columns:1fr auto;gap:10px;margin:0;padding:14px 0;border-block:1px solid #9487ae59;font-size:14px}
+.folder-estimate dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.access-dialog label.folder-check{display:flex;align-items:center;gap:10px;flex-direction:row}
+.access-dialog .folder-check input{width:auto}
+.access-dialog:has(.folder-estimate) .access-actions{display:flex;justify-content:center;flex-wrap:wrap;gap:12px}
+@media(max-width:720px){.folder-main{padding:12px}.folder-layout aside{width:170px}.folder-row{gap:7px}.folder-layout button{padding:7px}}

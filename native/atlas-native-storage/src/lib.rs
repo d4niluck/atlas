@@ -126,7 +126,7 @@ fn text_info(name:&str,path:&Path)->R<(String,&'static str)>{
  let text=if ext=="pdf"{result?}else{result.unwrap_or_default()};let status=if text.trim().is_empty(){"unavailable"}else{"available"};Ok((text,status))
 }
 
-fn index_file(tx:&rusqlite::Transaction<'_>,id:&str,title:&str,text:&str,description:&str)->R<()> {
+pub fn index_file(tx:&rusqlite::Transaction<'_>,id:&str,title:&str,text:&str,description:&str)->R<()> {
  tx.execute("DELETE FROM search_index WHERE object_id=?",[id])?;tx.execute("INSERT INTO search_index VALUES(?,?,?)",params![id,title,text])?;
  tx.execute("DELETE FROM search_chunks WHERE object_id=?",[id])?;tx.execute("INSERT INTO search_chunks VALUES(?,-1,'title',?)",params![id,title])?;
  for(field,value) in [("body",text),("description",description)]{for(start,part) in chunks(value){tx.execute("INSERT INTO search_chunks VALUES(?,?,?,?)",params![id,start as i64,field,part])?;}}Ok(())
@@ -341,8 +341,13 @@ pub fn execute(a:&[String])->R<Value>{
  "owner-note-patch"=>{let id=a.get(3).ok_or("missing id")?;let request=a.get(4).ok_or("missing request id")?;let expected=a.get(5).ok_or("missing revision")?;let start=a.get(6).ok_or("missing start")?.parse()?;let end=a.get(7).ok_or("missing end")?.parse()?;let text=a.get(8).ok_or("missing text")?;return owner_note_patch::patch_locked(root,id,request,expected,start,end,text)},
  #[cfg(any(feature="agent-write",feature="test-hook"))]
  "owner-note-title"=>{let id=a.get(3).ok_or("missing id")?;let request=a.get(4).ok_or("missing request id")?;let expected=a.get(5).ok_or("missing revision")?;let title=a.get(6).ok_or("missing title")?;return owner_note_title::rename_locked(root,id,request,expected,title)},
- "agent-outline"=>{let id=a.get(3).ok_or("missing id")?;let (path,kind):(String,String)=conn.query_row("SELECT path,kind FROM objects WHERE id=? AND id NOT IN (SELECT id FROM trash)",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;if kind!="note"{return Err("Оглавление доступно только для заметок Markdown".into())}let before=revision(&conn,root,id,false)?;let file=fs::File::open(safe_path(root,&path)?)?;let mut result=markdown_outline::scan_reader(file)?;let after=revision(&conn,root,id,false)?;if before!=after{return Err("Заметка изменилась; повторите запрос".into())}result["revision"]=json!(after);return Ok(result)},
- "agent-read-page"=>{let id=a.get(3).ok_or("missing id")?;let offset:usize=a.get(4).ok_or("missing offset")?.parse()?;let limit:usize=a.get(5).ok_or("missing limit")?.parse()?;if limit==0||limit>10000||offset>104857600{return Err("invalid range".into())}let (title,kind,path,status):(String,String,String,Option<String>)=conn.query_row("SELECT title,kind,path,text_status FROM objects WHERE id=? AND id NOT IN (SELECT id FROM trash)",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;let (text,total,markdown_context)=if kind=="note"{agent_note_page::read_note_page_context(fs::File::open(safe_path(root,&path)?)?,offset,limit)?}else if kind=="file"&&status.as_deref()==Some("available"){conn.query_row("SELECT substr(body,?2,?3), length(body) FROM search_index WHERE object_id=?1",params![id,offset as i64+1,limit as i64],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as usize,Value::Null)))?}else{return Err("Текст объекта недоступен для чтения".into())};let current_revision=revision(&conn,root,id,false)?;if let Some(expected)=a.get(6){if expected!=&current_revision{return Err("Заметка изменилась; начните чтение заново".into())}}let next=offset.saturating_add(text.chars().count());return Ok(json!({"id":id,"title":title,"text":text,"offset":offset,"next_offset":if next<total{Some(next)}else{None},"total":total,"revision":current_revision,"markdown_context":markdown_context}));},
+ "agent-outline"=>{let id=a.get(3).ok_or("missing id")?;let (path,kind):(String,String)=conn.query_row("SELECT path,kind FROM objects WHERE id=? AND id NOT IN (SELECT id FROM trash)",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;if root.join(".folder-source").is_file(){
+ let text:String=conn.query_row("SELECT body FROM search_index WHERE object_id=?",[id],|r|r.get(0))?;
+ let name:String=conn.query_row("SELECT title FROM objects WHERE id=?",[id],|r|r.get(0))?;
+ let mut result=folder_outline(&name,&text)?;
+ result["revision"]=json!(folder_revision(&conn,id)?);return Ok(result)
+ }if kind!="note"{return Err("Оглавление доступно только для заметок Markdown".into())}let before=revision(&conn,root,id,false)?;let file=fs::File::open(safe_path(root,&path)?)?;let mut result=markdown_outline::scan_reader(file)?;let after=revision(&conn,root,id,false)?;if before!=after{return Err("Заметка изменилась; повторите запрос".into())}result["revision"]=json!(after);return Ok(result)},
+ "agent-read-page"=>{let id=a.get(3).ok_or("missing id")?;let offset:usize=a.get(4).ok_or("missing offset")?.parse()?;let limit:usize=a.get(5).ok_or("missing limit")?.parse()?;if limit==0||limit>10000||offset>104857600{return Err("invalid range".into())}let (title,kind,path,status):(String,String,String,Option<String>)=conn.query_row("SELECT title,kind,path,text_status FROM objects WHERE id=? AND id NOT IN (SELECT id FROM trash)",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;let (text,total,markdown_context)=if kind=="note"{agent_note_page::read_note_page_context(fs::File::open(safe_path(root,&path)?)?,offset,limit)?}else if kind=="file"&&status.as_deref()==Some("available"){conn.query_row("SELECT substr(body,?2,?3), length(body) FROM search_index WHERE object_id=?1",params![id,offset as i64+1,limit as i64],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as usize,Value::Null)))?}else{return Err("Текст объекта недоступен для чтения".into())};let current_revision=if root.join(".folder-source").is_file(){folder_revision(&conn,id)?}else{revision(&conn,root,id,false)?};if let Some(expected)=a.get(6){if expected!=&current_revision{return Err("Заметка изменилась; начните чтение заново".into())}}let next=offset.saturating_add(text.chars().count());return Ok(json!({"id":id,"title":title,"text":text,"offset":offset,"next_offset":if next<total{Some(next)}else{None},"total":total,"revision":current_revision,"markdown_context":markdown_context}));},
  "rename-file"=>{let id=a.get(3).ok_or("missing id")?;let title=a.get(4).ok_or("missing title")?;drop(conn);rename_file(root,id,title)?;return Ok(json!({"id":id,"title":title}));},
  "update-note"=>{let id=a.get(3).ok_or("missing id")?;let title=a.get(4).ok_or("missing title")?;let text=a.get(5).ok_or("missing text")?; let path:String=conn.query_row("SELECT path FROM objects WHERE id=? AND kind='note' AND id NOT IN (SELECT id FROM trash)",[id],|r|r.get(0))?;let target=safe_path(root,&path)?;let previous=fs::read_to_string(&target)?;conn.execute("INSERT INTO note_journal(object_id,title,text) VALUES(?,?,?)",params![id,title,text])?;if let Err(error)=recover(&mut conn,root){write_atomic(&target,&previous)?;conn.execute("DELETE FROM note_journal WHERE object_id=?",[id])?;return Err(error)};return Ok(json!({"ok":true}));},
  "get-board"=>{
@@ -634,4 +639,57 @@ pub fn board_rescue(root:&Path,action:&str,hash:&str,board:&str)->R<Value>{let m
   fs::write(root.join("files/f/f.pdf"),b"%PDF-1.4").unwrap();
   let db=Connection::open(root.join("atlas.sqlite3")).unwrap();db.execute("INSERT INTO objects(id,kind,title,path,text_status) VALUES('f','file','f.pdf','files/f/f.pdf','available')",[]).unwrap();db.execute("INSERT INTO search_index(object_id,title,body) VALUES('f','f.pdf','текст')",[]).unwrap();drop(db);assert_eq!(page("f","2")["text"],"кс");std::fs::remove_dir_all(root).unwrap();
  }
+}
+
+fn folder_revision(db:&Connection,id:&str)->R<String>{
+ use sha2::{Digest,Sha256};
+ let stamp:String=db.query_row("SELECT stamp FROM folder_files WHERE id=?",[id],|r|r.get(0))?;
+ Ok(format!("{:x}",Sha256::digest(format!("{id}:{stamp}"))))
+}
+pub fn folder_document(mut file:fs::File,ext:&str)->R<String>{
+ #[cfg(any(feature="agent-upload",feature="test-hook"))]
+ {
+  use std::io::{Seek,SeekFrom};
+  if ext=="pdf"{return pdf::extract_pdf_file(&file)}
+  agent_file_upload::validate_docx_size(&mut file)?;
+  file.seek(SeekFrom::Start(0))?;
+  let doc=docx_lite::parse_document(&mut file)?;
+  let mut text:Vec<String>=doc.paragraphs.iter().map(|p|p.to_text()).collect();
+  for table in &doc.tables{for row in &table.rows{for cell in &row.cells{text.extend(cell.paragraphs.iter().map(|p|p.to_text()));}}}
+  return Ok(text.join("\n"))
+ }
+ #[cfg(not(any(feature="agent-upload",feature="test-hook")))]
+ Err("Document helper unavailable".into())
+}
+// Character offsets use the same coordinate system as agent-read-page.
+fn folder_outline(title:&str,text:&str)->R<Value>{
+ let extension=Path::new(title).extension().and_then(|v|v.to_str()).unwrap_or("").to_ascii_lowercase();
+ if matches!(extension.as_str(),"md"|"mdx"|"markdown"|"ipynb"){return Ok(markdown_outline::scan_reader(text.as_bytes())?)}
+ let mut headings=Vec::new();
+ let mut offset=0;
+ let mut truncated=false;
+ for line in text.split_inclusive('\n'){
+  let start=offset;offset+=line.chars().count();
+  if truncated||line.len()>8192{continue}
+  let raw=line.trim_start();
+  let label=match extension.as_str(){
+   "py"|"rs"|"swift"|"ts"|"tsx"|"js"|"jsx"|"go"|"mjs"=>{
+    let mut parts=raw.split_whitespace();
+    let kind=parts.find(|s|!matches!(*s,"export"|"default"|"pub"|"pub(crate)"|"public"|"private"|"open"|"static"|"final"|"async"|"unsafe"|"mutating"|"override"));
+    match kind{
+     Some("fn"|"func"|"def"|"class"|"enum"|"impl"|"trait"|"struct"|"function"|"interface"|"protocol")=>parts.next().map(|s|s.chars().take_while(|c|c.is_alphanumeric()||*c=='_').collect::<String>()),
+     _=>None
+    }
+   },
+   "json" if raw.starts_with('"')&&raw.contains("\":")=>raw.split('"').nth(1).map(str::to_string),
+   "yaml"|"yml"=>raw.split_once(':').map(|(key,_)|key.trim().to_owned()),
+   _=>None
+  };
+  if let Some(name)=label.filter(|s|!s.is_empty()&&s.len()<=256){
+   if headings.len()>=1000{truncated=true;continue}
+   let level=if line.len()==raw.len(){1}else{2};
+   headings.push(json!({"title":name,"level":level,"offset":start}));
+  }
+ }
+ Ok(json!({"headings":headings,"total_chars":offset,"truncated":truncated}))
 }

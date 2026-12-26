@@ -32,6 +32,7 @@ pub fn identity(root:&Path,token:&str)->Option<String>{
 
 /// Fail closed for invalid credentials, missing grants and storage errors.
 pub fn authorized(root:&Path, token:&str, workspace:&str, right:&str)->bool {
+ if matches!(right,"add"|"edit")&&super::folders::linked(&root.join(workspace)){return false}
  if !matches!(right,"read"|"add"|"edit"|"lexical"|"semantic"|"smart") { return false; }
  let path=root.join(".atlas-agent-profiles.sqlite3");
  let Ok(db)=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY|rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW) else{return false};

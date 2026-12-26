@@ -20,6 +20,7 @@
     "allow-dismiss-models-intro",
     "allow-download-vision-model",
     "allow-vision-model-download-status",
+    "allow-pending-folder",
     "allow-select-workspace-directory",
     "allow-save-workspace-file",
     "allow-save-board-recovery-copy",

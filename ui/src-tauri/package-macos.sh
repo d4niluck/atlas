@@ -91,7 +91,13 @@ version=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(pr
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleExecutable</key><string>atlas</string><key>CFBundleIdentifier</key><string>local.atlas.desktop</string><key>CFBundleName</key><string>Atlas</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIconFile</key><string>icon.icns</string><key>CFBundleShortVersionString</key><string>$version</string><key>CFBundleVersion</key><string>$version</string><key>LSMinimumSystemVersion</key><string>14.0</string><key>NSMicrophoneUsageDescription</key><string>Atlas использует микрофон для голосового ввода поиска.</string><key>NSHighResolutionCapable</key><true/></dict></plist>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>atlas</string><key>CFBundleIdentifier</key><string>local.atlas.desktop</string><key>CFBundleName</key><string>Atlas</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIconFile</key><string>icon.icns</string><key>CFBundleShortVersionString</key><string>$version</string><key>CFBundleVersion</key><string>$version</string><key>LSMinimumSystemVersion</key><string>14.0</string><key>NSMicrophoneUsageDescription</key><string>Atlas использует микрофон для голосового ввода поиска.</string><key>NSServices</key><array><dict>
+<key>NSMenuItem</key><dict><key>default</key><string>Искать в Atlas</string></dict>
+<key>NSMessage</key><string>searchFolder</string>
+<key>NSPortName</key><string>Atlas</string>
+<key>NSSendTypes</key><array><string>public.file-url</string></array>
+<key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+</dict></array><key>NSHighResolutionCapable</key><true/></dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --deep --sign - "$app"

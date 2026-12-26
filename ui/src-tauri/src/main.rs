@@ -1,4 +1,5 @@
 
+mod finder;
 mod agent_cli_install;
 mod vision_model_download;
 mod voice_temp;
@@ -71,13 +72,16 @@ fn nemotron_model_download_status(app: tauri::AppHandle) -> Result<String, Strin
 
 struct TransferBackend { port:u16, token:String }
 #[tauri::command]
-async fn select_workspace_directory(app:tauri::AppHandle,operation:String)->Result<Option<String>,String> {
-    if operation!="import" && operation!="export" {return Err("Недопустимая операция.".into())}
+async fn select_workspace_directory(app:tauri::AppHandle,mut operation:String,expected:Option<String>)->Result<Option<String>,String> {
+    if operation!="finder" && operation!="folder" && operation!="import" && operation!="export" {return Err("Недопустимая операция.".into())}
     use tauri::Manager;
     let auth=app.try_state::<TransferBackend>().ok_or("Выбор папки недоступен в этом режиме.")?;
     let port=auth.port;let token=auth.token.clone();
     #[cfg(target_os="macos")]
-    let path = {
+    let path = if operation=="finder"{
+        operation="folder".into();
+        finder::take(expected)?
+    }else{
         let (sender, receiver) = std::sync::mpsc::channel();
         app.run_on_main_thread(move || {
             let Some(mtm) = objc2::MainThreadMarker::new() else { let _=sender.send(None); return; };
@@ -170,7 +174,7 @@ fn main() {
             // Center native buttons on the 21 pt tab midline, accounting for AppKit padding.
             .traffic_light_position(tauri::LogicalPosition::new(14., 23.))
             .inner_size(1200.0,800.0).min_inner_size(520.0,380.0).build()?; #[cfg(target_os="macos")] menu_search::install(app,"http://127.0.0.1:5173".into())?; Ok(()) })
-        .invoke_handler(tauri::generate_handler![menu_search::voice_microphone_prompt,voice::voice_get_quality,voice::voice_get_device,voice::voice_set_device, voice::voice_set_quality, voice::voice_model_status, voice::voice_repair_model, voice::voice_download_model, voice::voice_prepare,voice::voice_transcribe, voice::voice_cancel, models_intro_seen, dismiss_models_intro, select_workspace_directory, save_workspace_file, save_board_recovery_copy, open_external_url, download_model, model_download_status, download_q8_model, q8_model_download_status, download_vision_model, vision_model_download_status, download_rag_model, rag_model_download_status, download_rag_e4b_model, rag_e4b_model_download_status, download_nemotron_model, nemotron_model_download_status, prepare_restart, restart_atlas, menu_search::set_quick_search_mode, menu_search::show_main_window, menu_search::hide_quick_search, menu_search::open_quick_result, menu_search::take_quick_result, menu_search::request_atlas_exit, menu_search::take_atlas_exit_request, menu_search::finish_atlas_exit, menu_search::open_search_settings, menu_search::take_search_settings_request])
+        .invoke_handler(tauri::generate_handler![menu_search::voice_microphone_prompt,voice::voice_get_quality,voice::voice_get_device,voice::voice_set_device, voice::voice_set_quality, voice::voice_model_status, voice::voice_repair_model, voice::voice_download_model, voice::voice_prepare,voice::voice_transcribe, voice::voice_cancel, models_intro_seen, dismiss_models_intro, finder::pending_folder, select_workspace_directory, save_workspace_file, save_board_recovery_copy, open_external_url, download_model, model_download_status, download_q8_model, q8_model_download_status, download_vision_model, vision_model_download_status, download_rag_model, rag_model_download_status, download_rag_e4b_model, rag_e4b_model_download_status, download_nemotron_model, nemotron_model_download_status, prepare_restart, restart_atlas, menu_search::set_quick_search_mode, menu_search::show_main_window, menu_search::hide_quick_search, menu_search::open_quick_result, menu_search::take_quick_result, menu_search::request_atlas_exit, menu_search::take_atlas_exit_request, menu_search::finish_atlas_exit, menu_search::open_search_settings, menu_search::take_search_settings_request])
         .build(tauri::generate_context!()).expect("failed to start Atlas")
         .run(|app,event|{
             #[cfg(target_os="macos")] match &event {tauri::RunEvent::ExitRequested{code:None,api,..}=>{api.prevent_exit();let _=menu_search::request_atlas_exit(app.clone());},tauri::RunEvent::Reopen{has_visible_windows:false,..}=>{let _=menu_search::show_main_window(app.clone());},_=>{}}
@@ -353,8 +357,9 @@ fn main() {
             .traffic_light_position(tauri::LogicalPosition::new(14., 23.))
             .inner_size(1200.0,800.0).min_inner_size(520.0,380.0).on_navigation(move |url| url.scheme()=="http" && url.host_str()==Some("127.0.0.1") && url.port_or_known_default()==Some(port)).build()?;
         #[cfg(target_os="macos")] menu_search::install(app,origin)?;
+        finder::install(app.handle().clone());
         Ok(())
-    }).invoke_handler(tauri::generate_handler![menu_search::voice_microphone_prompt,voice::voice_get_quality,voice::voice_get_device,voice::voice_set_device, voice::voice_set_quality, voice::voice_model_status, voice::voice_repair_model, voice::voice_download_model, voice::voice_prepare,voice::voice_transcribe, voice::voice_cancel, models_intro_seen, dismiss_models_intro, select_workspace_directory, save_workspace_file, save_board_recovery_copy, open_external_url, download_model, model_download_status, download_q8_model, q8_model_download_status, download_vision_model, vision_model_download_status, download_rag_model, rag_model_download_status, download_rag_e4b_model, rag_e4b_model_download_status, download_nemotron_model, nemotron_model_download_status, prepare_restart, restart_atlas, menu_search::set_quick_search_mode, menu_search::show_main_window, menu_search::hide_quick_search, menu_search::open_quick_result, menu_search::take_quick_result, menu_search::request_atlas_exit, menu_search::take_atlas_exit_request, menu_search::finish_atlas_exit, menu_search::open_search_settings, menu_search::take_search_settings_request]).build(tauri::generate_context!()).expect("failed to start Atlas").run(|app,event|{#[cfg(target_os="macos")] match &event {tauri::RunEvent::ExitRequested{code:None,api,..}=>{api.prevent_exit();let _=menu_search::request_atlas_exit(app.clone());},tauri::RunEvent::Reopen{has_visible_windows:false,..}=>{let _=menu_search::show_main_window(app.clone());},_=>{}} if matches!(event,tauri::RunEvent::Exit){voice::shutdown();use tauri::Manager;if let Some(children)=app.try_state::<Children>(){if let Err(e)=children.stop(){eprintln!("Atlas: {e}");}}}});
+    }).invoke_handler(tauri::generate_handler![menu_search::voice_microphone_prompt,voice::voice_get_quality,voice::voice_get_device,voice::voice_set_device, voice::voice_set_quality, voice::voice_model_status, voice::voice_repair_model, voice::voice_download_model, voice::voice_prepare,voice::voice_transcribe, voice::voice_cancel, models_intro_seen, dismiss_models_intro, finder::pending_folder, select_workspace_directory, save_workspace_file, save_board_recovery_copy, open_external_url, download_model, model_download_status, download_q8_model, q8_model_download_status, download_vision_model, vision_model_download_status, download_rag_model, rag_model_download_status, download_rag_e4b_model, rag_e4b_model_download_status, download_nemotron_model, nemotron_model_download_status, prepare_restart, restart_atlas, menu_search::set_quick_search_mode, menu_search::show_main_window, menu_search::hide_quick_search, menu_search::open_quick_result, menu_search::take_quick_result, menu_search::request_atlas_exit, menu_search::take_atlas_exit_request, menu_search::finish_atlas_exit, menu_search::open_search_settings, menu_search::take_search_settings_request]).build(tauri::generate_context!()).expect("failed to start Atlas").run(|app,event|{#[cfg(target_os="macos")] match &event {tauri::RunEvent::ExitRequested{code:None,api,..}=>{api.prevent_exit();let _=menu_search::request_atlas_exit(app.clone());},tauri::RunEvent::Reopen{has_visible_windows:false,..}=>{let _=menu_search::show_main_window(app.clone());},_=>{}} if matches!(event,tauri::RunEvent::Exit){voice::shutdown();use tauri::Manager;if let Some(children)=app.try_state::<Children>(){if let Err(e)=children.stop(){eprintln!("Atlas: {e}");}}}});
 }
 #[cfg(all(test,not(debug_assertions),unix))]
 mod restart_group_contract_tests {
