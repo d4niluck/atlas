@@ -1,10 +1,36 @@
 import React from 'react';
-import './rag-model-settings.css';
+import {DeviceSwitch} from './DeviceSwitch';
 import {availableDevices, type Device} from './deviceOptions';
 export type {Device} from './deviceOptions';
 export type DeviceChoice = {device:Device; active_device:Device|null; restart_required:boolean; message:string};
 export type DeviceStatus = {embedding:DeviceChoice;llm:DeviceChoice;startup_complete:boolean;restart_only:boolean;available_devices?:string[];ane_available?:boolean};
-const name=(device:Device)=>device==='ane'?'Apple Neural Engine (ANE)':device==='metal'?'GPU Apple (Metal)':'CPU';
-export function DeviceSettings({status,embedding,llm,onChange,which:only}:{which?:'embedding'|'llm';status:DeviceStatus|null;embedding:Device;llm:Device;onChange:(which:'embedding'|'llm',device:Device)=>void}) {
- return <section className="rag-settings" aria-label="Устройства для моделей"><div className="rag-settings-heading">Устройства для моделей</div>{status&&(['embedding','llm'] as const).filter(which=>!only||which===only).map(which=>{const choice=status[which],selected=which==='embedding'?embedding:llm,label=which==='embedding'?'Поиск по смыслу':'Модель ответа';return <div className="device-settings-group" key={which}><strong>{label}</strong><div className="rag-models" role="group" aria-label={'Устройство: '+label}>{availableDevices(status.available_devices).concat(which==='embedding' && status.ane_available ? ['ane'] : []).map(d=><button key={d} type="button" className="rag-model-option" aria-pressed={selected===d} onClick={()=>onChange(which,d)}><span className="rag-model-copy"><strong>{name(d)}</strong>{d==='ane'&&<small>Только текст · освобождает GPU для ответов</small>}</span>{selected===d&&<span aria-hidden="true" className="rag-model-check">✓</span>}</button>)}</div>{selected==='ane'&&<p className="rag-settings-description">Выбрана BF16. Первая подготовка ANE и обновление индекса могут занять несколько минут. Для поиска по изображениям выберите GPU или CPU.</p>}<p role="status">Сейчас: {choice.active_device?name(choice.active_device):choice.message==='Модель занята'?(choice.device==='ane'?'ANE готовит модель или обрабатывает текст':'Модель занята'):status.startup_complete?'Модель не загружена':'Подготовка модели'}</p>{choice.message&&choice.message!=='Модель занята'&&<p>{choice.message}</p>}</div>})}</section>
+
+type Props = {
+  which: 'embedding' | 'llm';
+  status: DeviceStatus | null;
+  embedding: Device;
+  llm: Device;
+  onChange: (which: 'embedding' | 'llm', device: Device) => void;
+};
+const names = {cpu:'CPU', metal:'GPU', ane:'ANE'};
+
+export function DeviceSettings({status,embedding,llm,onChange,which}:Props) {
+  if (!status) return <p role="status">Проверяем доступные устройства…</p>;
+  const choice = status[which];
+  const selected = which === 'embedding' ? embedding : llm;
+  const label = which === 'embedding' ? 'Поиск по смыслу' : 'Модель ответа';
+  const devices = availableDevices(status.available_devices);
+  if (which === 'embedding' && status.ane_available) devices.push('ane');
+  const current = choice.active_device
+    ? choice.active_device === selected
+      ? 'Сейчас работает '+names[choice.active_device]
+      : 'Сейчас работает '+names[choice.active_device]+'. Выбрано '+names[selected]+'.'
+    : choice.message || (status.startup_complete ? 'Модель не загружена' : 'Подготовка модели');
+  return <div className="device-settings-group">
+    <DeviceSwitch label={'Устройство: '+label} devices={devices} selected={selected}
+      onSelect={device=>onChange(which,device)}/>
+    {selected==='ane'&&<p>ANE использует BF16 только для текста. Для поиска по изображениям выберите GPU или CPU. Первая подготовка может занять несколько минут.</p>}
+    <p role="status">{current}</p>
+    {choice.active_device&&choice.message&&<p>{choice.message}</p>}
+  </div>;
 }

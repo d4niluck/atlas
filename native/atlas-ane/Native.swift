@@ -81,7 +81,7 @@ func prepare(_ text: String, force: Int? = nil) throws -> Input {
     guard text.utf8.count <= 4_194_304 else { throw Failure.length }
     var ids = [Int32](repeating: 0, count: 2048)
     let count = Int(encode(text, Int32(text.utf8.count), &ids, 2048))
-    guard count > 0, let n = force ?? [32, 320, 416, 672, 2048].first(where: { $0 >= count }),
+    guard count > 0, let n = force ?? [32, 320, 416, 672, 800, 1120, 2048].first(where: { $0 >= count }),
           count <= n else { throw Failure.length }
     let dims = [NSNumber(value: n)]
     let x=try MLMultiArray(shape:dims+[512],dataType:.float32)
@@ -167,7 +167,7 @@ while let line = readLine() {
                 try process([decoder.decode(String.self, from: data)])
             }
             // Deliver the short search reply first. Never wait for an
-            // unrelated shape, and leave the rare 672/2048 graphs lazy.
+            // unrelated shape, and leave the longer graphs lazy.
             if prepareDocuments {
                 prepareDocuments = false
                 for n in [320, 416] where models[n] == nil {

@@ -16,4 +16,4 @@
 :root[data-theme=light] .rag-model-option[aria-pressed=true]{background:#eee4f7;border-color:#8963aa}
 :root[data-theme=light] .rag-model-option:disabled{color:#615a65}
 :root[data-theme=light] .rag-model-copy small{color:#625569}:root[data-theme=light] .rag-model-check{color:#604080}
-.device-settings-group{margin-top:16px}.device-settings-group>strong{display:block;font-size:13px;margin-bottom:8px}.device-settings-group p{font-size:12px;line-height:1.4;margin:8px 0 0}
+.device-settings-group p{font-size:12px;line-height:1.4;margin:8px 0 0}

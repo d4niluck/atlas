@@ -1,3 +1,4 @@
+import {DeviceSwitch} from './DeviceSwitch';
 import React,{useEffect,useRef,useState} from 'react';
 import {createVoiceSession} from './voiceSession';
 import {encodeWav} from './voiceWav';
@@ -70,9 +71,7 @@ export function VoiceSettings(){
   <div className="rag-models" role="group" aria-label="Качество распознавания">
    {choices.map(([id,label,size])=><button type="button" key={id} className="rag-model-option" disabled={disabled} aria-pressed={quality===id} onClick={()=>void choose(id)}><span className="rag-model-copy"><strong>{label}</strong><small>{device==='ane'?kitSize[id]+' МБ':size}</small></span>{quality===id&&<span>✓</span>}</button>)}
   </div>
-  <div className="voice-devices" role="group" aria-label="Процессор Whisper">
-   {devices.map(id=><button key={id} type="button" disabled={disabled||!device} aria-pressed={device===id} onClick={()=>void changeDevice(id)}>{id.toUpperCase()}</button>)}
-  </div>
+  <DeviceSwitch label="Процессор Whisper" devices={devices} selected={device} disabled={disabled||!device} onSelect={id=>void changeDevice(id)}/>
   <p className="voice-device-info">{device==='ane'?'WhisperKit обрабатывает звук и текст на ANE и CPU. Первая подготовка может занять несколько минут.':device==='gpu'?'Ускорение через Metal. Дополнительная модель не нужна.':device==='cpu'?'Распознавание на центральном процессоре.':''}</p>
   {status==='installed'?<p role="status">Модель готова</p>:status&&<button className="rag-model-option voice-install" type="button" disabled={disabled} onClick={download}>
    {status==='downloading'?'Загрузка…':status==='kit'&&quality?'Загрузить WhisperKit · '+kitSize[quality]+' МБ':status==='corrupt'?'Переустановить модель':'Загрузить модель Whisper'}

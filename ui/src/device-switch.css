@@ -1,0 +1,6 @@
+.device-switch{display:flex;gap:4px;padding:4px;margin:12px 0 8px;border-radius:10px;background:#8882a326}
+.device-switch button{flex:1;padding:7px 12px;border:0;border-radius:7px;background:transparent;color:inherit;font-weight:600}
+.device-switch button:hover:not(:disabled):not([aria-pressed=true]){background:#9988ce30}
+.device-switch button[aria-pressed=true]{background:#6054a7;color:white}
+.device-switch button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.device-switch button:disabled{opacity:.55;cursor:default}
