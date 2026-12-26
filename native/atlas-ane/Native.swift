@@ -26,15 +26,38 @@ let offset=Int(table_offset(path))
 let table=try Data(contentsOf:URL(fileURLWithPath:path),options:.alwaysMapped)
 guard offset>=0,offset<=table.count-262144*1024 else {throw Failure.table}
 
-// Only the inference thread accesses Core ML models. Keep all five shapes
-// resident once used, so an interactive query never evicts a document graph.
-var models = [Int: MLModel]()
-func model(_ n: Int) throws -> MLModel {
-    if let m = models[n] { return m }
+func loadModel(_ n: Int, from directory: URL) throws -> MLModel {
     let config = MLModelConfiguration()
     config.computeUnits = .cpuAndNeuralEngine
     config.functionName = "length\(n)"
-    let m = try MLModel(contentsOf: root.appendingPathComponent("AtlasANE.mlmodelc"), configuration: config)
+    return try MLModel(contentsOf: directory.appendingPathComponent("AtlasANE.mlmodelc"), configuration: config)
+}
+
+// Each background load has exactly one consumer on the inference thread.
+// A failed speculative load is retried normally if that shape is requested.
+final class DocumentGraph {
+    private let ready = DispatchSemaphore(value: 0)
+    private var loaded: MLModel?
+
+    init(_ n: Int, from directory: URL) {
+        DispatchQueue.global(qos: .utility).async {
+            self.loaded = try? loadModel(n, from: directory)
+            self.ready.signal()
+        }
+    }
+
+    func take() -> MLModel? {
+        ready.wait()
+        return loaded
+    }
+}
+
+// Only the inference thread mutates these dictionaries or runs predictions.
+var models = [Int: MLModel]()
+var loading = [Int: DocumentGraph]()
+func model(_ n: Int) throws -> MLModel {
+    if let m = models[n] { return m }
+    let m = try loading.removeValue(forKey: n)?.take() ?? loadModel(n, from: root)
     models[n] = m
     return m
 }
@@ -132,6 +155,7 @@ func process(_ texts: [String]) throws {
 
 // One JSON string (legacy single request) or up to four strings per line.
 // Emit one status + vector per input, or a terminal error for the whole suffix.
+var prepareDocuments = warmSearch
 while let line = readLine() {
     autoreleasepool {
         do {
@@ -141,6 +165,14 @@ while let line = readLine() {
                 try process(decoder.decode([String].self, from: data))
             } else {
                 try process([decoder.decode(String.self, from: data)])
+            }
+            // Deliver the short search reply first. Never wait for an
+            // unrelated shape, and leave the rare 672/2048 graphs lazy.
+            if prepareDocuments {
+                prepareDocuments = false
+                for n in [320, 416] where models[n] == nil {
+                    loading[n] = DocumentGraph(n, from: root)
+                }
             }
         } catch Failure.length {
             output.write(Data([1]))
