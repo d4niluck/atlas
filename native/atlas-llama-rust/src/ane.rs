@@ -1,5 +1,6 @@
 // Private socket pair inherited as stdin/stdout. Only one request may be outstanding.
 // A partial reply after cancellation poisons this channel, never the next embedding.
+mod assets;
 use crate::{clear_model_environment,remaining_search_time};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
@@ -24,12 +25,20 @@ pub fn available(exe:&str)->bool {
 pub fn start(exe:&str,model:&str,warm_search:bool)->Result<(Child,Channel),String>{
     if !available(exe){return Err(UNAVAILABLE.into())}
     let dir=Path::new(exe).parent().ok_or(UNAVAILABLE)?;
+    if let Ok((worker,graphs))=assets::resolve(dir,Path::new(model)) {
+        if let Ok(result)=spawn(&worker,&graphs,model,warm_search) {return Ok(result)}
+    }
+    spawn(&dir.join("atlas-ane"),dir,model,warm_search)
+}
+
+fn spawn(executable:&Path,dir:&Path,model:&str,warm_search:bool)->Result<(Child,Channel),String>{
+    remaining_search_time()?;
     let (parent,worker)=UnixStream::pair().map_err(|e|e.to_string())?;
     let timeout=Some(Duration::from_millis(100));
     parent.set_read_timeout(timeout).map_err(|e|e.to_string())?;
     parent.set_write_timeout(timeout).map_err(|e|e.to_string())?;
     let input=OwnedFd::from(worker.try_clone().map_err(|e|e.to_string())?);
-    let mut command=Command::new(dir.join("atlas-ane"));
+    let mut command=Command::new(executable);
     clear_model_environment(&mut command);
     command.arg(dir).arg(model);
     if warm_search {command.arg("--warm-search");}

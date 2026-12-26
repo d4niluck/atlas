@@ -6,8 +6,9 @@ mod real_encoder;
  let model=real_encoder::start();
  let docs=[Source{id:"a",title:"Огород",body:"Помидоры поливают утром.",description:""},Source{id:"b",title:"Архив",body:"",description:"😀 Красный велосипед на чердаке."},Source{id:"c",title:"Летняя фотография",body:"",description:""}];
  build_sources(&model,&docs,&d).unwrap();
- let found=search(&model,&d,"красный велосипед",Some(&["b"]),10).unwrap();assert!(!found.is_empty());let f=&found[0];assert_eq!(f["field"],"description");let chars:Vec<char>=docs[1].description.chars().collect();let slice:String=chars[f["start"].as_u64().unwrap() as usize..f["end"].as_u64().unwrap() as usize].iter().collect();assert_eq!(slice,f["text"].as_str().unwrap());
- assert!(!search(&model,&d,"Летняя фотография",Some(&["c"]),10).unwrap().is_empty());
+ let found=search(&model,&d,"красный велосипед",Some(&["b"]),10).unwrap();assert!(!found.is_empty());let f=&found[0];assert_eq!(f["field"],"description");assert_eq!(f["title"],"Архив");let chars:Vec<char>=docs[1].description.chars().collect();let slice:String=chars[f["start"].as_u64().unwrap() as usize..f["end"].as_u64().unwrap() as usize].iter().collect();assert_eq!(slice,f["text"].as_str().unwrap());
+ // Title-only files have metadata but no semantic vector.
+ assert!(search(&model,&d,"Летняя фотография",Some(&["c"]),10).unwrap().is_empty());
  assert!(search(&model,&d,"велосипед",Some(&[]),10).unwrap().is_empty());assert!(!search(&model,&d,"велосипед",None,10).unwrap().is_empty());
  let docs2=[Source{id:"a",title:"Огород",body:"Только сливы.",description:""}];build_sources(&model,&docs2,&d).unwrap();drop(model);let model=real_encoder::start();let after=search(&model,&d,"велосипед",None,20).unwrap();assert!(after.iter().all(|x|x["id"]=="a"));assert!(search(&model,&d,"велосипед",Some(&["b"]),10).unwrap().is_empty());std::fs::remove_dir_all(d).unwrap();
 }
