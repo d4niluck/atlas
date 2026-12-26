@@ -24,7 +24,6 @@
     "allow-voice-microphone-prompt",
     "allow-voice-get-quality",
     "allow-voice-get-device",
-    "allow-voice-encoder-status",
     "allow-voice-set-quality"
   ]
 }

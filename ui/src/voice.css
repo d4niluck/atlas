@@ -1,7 +1,8 @@
 .voice-control{position:relative;display:inline-flex;align-items:center}
 .voice-control>button{display:grid;place-items:center;min-width:30px;height:32px;border:0;background:transparent;color:inherit;cursor:pointer}
-.voice-message{position:absolute;top:100%;right:0;z-index:20;min-width:200px;padding:10px;border-radius:10px;background:#292d35;color:#fff;box-shadow:0 8px 24px #0005;font-size:13px}
-.voice-message button{margin:4px;color:#fff;background:#455a85;border:0;border-radius:6px;padding:5px}
+.voice-message{display:grid;gap:12px;width:min(280px,80vw);overflow-wrap:anywhere;position:absolute;top:100%;right:0;z-index:20;min-width:200px;padding:10px;border-radius:10px;background:#292d35;color:#fff;box-shadow:0 8px 24px #0005;font-size:13px}
+.voice-message-actions{display:flex;justify-content:center;gap:10px;flex-wrap:wrap}
+.voice-message button{margin:0;color:#fff;background:#455a85;border:0;border-radius:6px;padding:5px}
 .voice-feedback{position:absolute;top:calc(100% + 8px);left:0;z-index:30;display:flex;align-items:center;gap:10px;width:max-content;max-width:min(290px,75vw);padding:10px 12px;border:1px solid rgba(193,180,226,.24);border-radius:12px;background:#282631;color:#f6f2ff;box-shadow:0 8px 24px #0005;font-size:12px;line-height:1.35}
 .voice-wave{display:flex;align-items:center;justify-content:space-between;gap:1px}
 .voice-wave i{flex:1 1 0;max-width:3px;min-height:4px;border-radius:4px;background:#c9b6ff;transition:height .1s ease}

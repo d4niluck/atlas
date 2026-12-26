@@ -42,7 +42,7 @@ if (( $# >= 8 )); then native_target=${8:A}; [[ -d "$native_target" ]] || { prin
 if (( $# >= 9 )); then app_target=${9:A}; [[ -d "$app_target" ]] || { print -u2 'App target directory does not exist'; exit 2; }; fi
 if (( $# < 10 )); then print -u2 'A compiled whisper.cpp bin directory is required'; exit 2; fi
 whisper_dir=${10:A}
-[[ -x $whisper_dir/whisper-cli && -x $whisper_dir/whisper-ane ]] || { print -u2 'Missing whisper-cli or whisper-ane'; exit 2; }
+[[ -x $whisper_dir/whisper-cli && -x $whisper_dir/atlas-whisperkit && -f $whisper_dir/WhisperKit-LICENSE.txt ]] || { print -u2 'Missing whisper-cli, atlas-whisperkit or WhisperKit license'; exit 2; }
 print 'Building interface…'
 (cd "$src/ui" && npm run build -- --configLoader runner)
 print 'Building backend and proxy…'
@@ -66,15 +66,17 @@ if (( $# == 12 )); then
   sh "$src/native/atlas-ane/build.sh" "$res/llama" "${11:A}" "${12:A}"
 fi
 mkdir -p "$res/whisper"
-cp -L "$whisper_dir/whisper-cli" "$whisper_dir/whisper-ane" "$res/whisper/"
+cp -L "$whisper_dir/whisper-cli" "$whisper_dir/atlas-whisperkit" "$res/whisper/"
 cp -L "$whisper_dir/"*.dylib "$res/whisper/"
 for binary in "$res/whisper/"*; do
+    [[ ${binary:t} == atlas-whisperkit ]] && continue
   if file "$binary" | grep -q Mach-O; then
     if otool -l "$binary" | grep -Fq "$whisper_dir"; then install_name_tool -delete_rpath "$whisper_dir" "$binary"; fi
     if ! otool -l "$binary" | grep -Fq '@loader_path'; then install_name_tool -add_rpath @loader_path "$binary"; fi
   fi
 done
 mkdir -p "$res/licenses/whisper"
+cp "$whisper_dir/WhisperKit-LICENSE.txt" "$res/licenses/whisper/"
 cp "$src/scripts/macos/WHISPER-LICENSE.txt" "$res/licenses/whisper/LICENSE"
 cp -R "$src/ui/dist/." "$res/ui/"
 cp "$pdfium_dir/lib/libpdfium.dylib" "$res/libpdfium.dylib"

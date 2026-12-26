@@ -8,7 +8,7 @@
 - каталог PDFium с `lib/libpdfium.dylib`, `include/fpdfview.h`, лицензией и подкаталогом `licenses`;
 - каталог `ui/node_modules`, совместимый с lock-файлом проекта.
 - исходные репозитории FAISS v1.15.1 и LLVM/OpenMP llvmorg-21.1.8, проверенные на указанных ниже коммитах.
-- собранный каталог whisper.cpp для голосового ввода.
+- общий каталог сборки whisper.cpp и WhisperKit для голосового ввода.
 
 Например, подготовить исходники можно так:
 
@@ -29,7 +29,18 @@ scripts/macos/build-whisper.sh /path/to/whisper.cpp /path/to/whisper-build
 mkdir -p /path/to/native-target /path/to/app-target
 ```
 
-Для голосового ввода нужны оба файла из `whisper-build/bin`. Обычный `whisper-cli` запускается с Metal по умолчанию или с `--no-gpu` для CPU. Отдельный `whisper-ane` собирается из временной копии того же коммита с Core ML, без Metal и без автоматического возврата к обычному кодировщику. Системный планировщик Core ML может распределять кодировщик между ANE и CPU. Декодирование идёт на CPU.
+Соберите WhisperKit в тот же каталог на Apple Silicon с Xcode и Python 3.
+
+```sh
+git clone https://github.com/argmaxinc/argmax-oss-swift.git /path/to/argmax-oss-swift
+git -C /path/to/argmax-oss-swift checkout 65e902c3126d23ee1c0bfe1bbecea5216b108a68
+scripts/macos/build-whisperkit.sh /path/to/argmax-oss-swift /path/to/whisper-build/bin
+```
+
+Упаковка требует `whisper-cli`, его библиотеки, `atlas-whisperkit` и `WhisperKit-LICENSE.txt`. Сборка Swift извлекает только WhisperKit и ArgmaxCore из указанного коммита и ограничивает загрузчик токенизатора локальными файлами. Приложение использует whisper.cpp для Metal и CPU. Swift-процесс запрашивает CPU и ANE для кодировщика и декодера, CPU для мел-спектрограммы.
+
+Atlas устанавливает проверенные по SHA-256 компоненты вне пакета приложения в `models/whisperkit-v1` каталога данных. Файлы перечислены в `ui/src-tauri/src/whisperkit.tsv`. При замене приложения сохраняйте этот каталог. Core ML управляет своим кешем отдельно и может повторить компиляцию. Старые модели whisper.cpp и кодировщики при обновлении не удаляются.
+
 
 В «Настройках поиска» откройте «Голосовой ввод», выберите качество и процессор. Настройки применяются к следующей записи, включая быстрый поиск. Для ANE после основной модели загрузите кодировщик выбранного размера (Base 38 МБ, Small 163 МБ, Medium 568 МБ). При первом запуске Core ML может потребоваться дополнительное время. В пакет и Git модели не включаются. Архив и распакованные файлы сверяются с SHA-256 в `ui/src-tauri/src/voice_encoders.rs`. При подготовке новой версии проверьте соответствие архива и GGML-модели каждому размеру.
 

@@ -4,7 +4,7 @@ import {encodeWav} from './voiceWav';
 import {createSilenceDetector,signalLevel} from './voiceSignal';
 import './voice.css';
 type Device='cpu'|'gpu'|'ane';
-const encoderSize={base:38,small:163,medium:568};
+const kitSize={base:150,small:490,medium:1533};
 const devices:Device[]=['cpu','gpu','ane'];
 async function selectedDevice():Promise<Device>{
  const device=await invoke('voice_get_device');
@@ -12,12 +12,11 @@ async function selectedDevice():Promise<Device>{
  return device;
 }
 async function statusFor(quality:Quality,device:Device){
- const status=await invoke('voice_model_status',{quality});
- return status==='installed'&&device==='ane'?invoke('voice_encoder_status',{quality}):status;
+ return invoke('voice_model_status',{quality,device});
 }
 async function install(quality:Quality,status:string){
  if(status==='corrupt')await invoke('voice_repair_model',{quality});
- await invoke('voice_download_model',{quality,encoder:status==='encoder'});
+ await invoke('voice_download_model',{quality,whisperkit:status==='kit'});
 }
 type Quality='base'|'small'|'medium';
 const choices:readonly [Quality,string,string][]=[['base','Низкое','60 МБ'],['small','Среднее','190 МБ'],['medium','Высокое','539 МБ']];
@@ -69,14 +68,14 @@ export function VoiceSettings(){
  return <section className="search-settings-block">
   <h3>Голосовой ввод</h3>
   <div className="rag-models" role="group" aria-label="Качество распознавания">
-   {choices.map(([id,label,size])=><button type="button" key={id} className="rag-model-option" disabled={disabled} aria-pressed={quality===id} onClick={()=>void choose(id)}><span className="rag-model-copy"><strong>{label}</strong><small>{size}</small></span>{quality===id&&<span>✓</span>}</button>)}
+   {choices.map(([id,label,size])=><button type="button" key={id} className="rag-model-option" disabled={disabled} aria-pressed={quality===id} onClick={()=>void choose(id)}><span className="rag-model-copy"><strong>{label}</strong><small>{device==='ane'?kitSize[id]+' МБ':size}</small></span>{quality===id&&<span>✓</span>}</button>)}
   </div>
   <div className="voice-devices" role="group" aria-label="Процессор Whisper">
    {devices.map(id=><button key={id} type="button" disabled={disabled||!device} aria-pressed={device===id} onClick={()=>void changeDevice(id)}>{id.toUpperCase()}</button>)}
   </div>
-  <p className="voice-device-info">{device==='ane'?'Звук обрабатывают ANE и CPU. Текст формирует CPU. Первая подготовка может занять до минуты.':device==='gpu'?'Ускорение через Metal. Дополнительная модель не нужна.':device==='cpu'?'Распознавание на центральном процессоре.':''}</p>
+  <p className="voice-device-info">{device==='ane'?'WhisperKit обрабатывает звук и текст на ANE и CPU. Первая подготовка может занять несколько минут.':device==='gpu'?'Ускорение через Metal. Дополнительная модель не нужна.':device==='cpu'?'Распознавание на центральном процессоре.':''}</p>
   {status==='installed'?<p role="status">Модель готова</p>:status&&<button className="rag-model-option voice-install" type="button" disabled={disabled} onClick={download}>
-   {status==='downloading'?'Загрузка…':status==='encoder'&&quality?'Загрузить кодировщик ANE · '+encoderSize[quality]+' МБ':status==='corrupt'?'Переустановить модель':'Загрузить модель Whisper'}
+   {status==='downloading'?'Загрузка…':status==='kit'&&quality?'Загрузить WhisperKit · '+kitSize[quality]+' МБ':status==='corrupt'?'Переустановить модель':'Загрузить модель Whisper'}
   </button>}
   {status==='corrupt'&&<p role="alert">Файл модели повреждён. Переустановите его.</p>}
   {error&&<p role="alert">{error}</p>}
@@ -96,11 +95,11 @@ async function capture(stream:MediaStream,onLevel:(level:number)=>void,onSilence
 }
 
 export function VoiceInput({onText,active=true}:{onText:(text:string)=>void;active?:boolean}){
- const [state,setState]=useState<'idle'|'starting'|'recording'|'thinking'|'missing'|'encoder'|'corrupt'|'downloading'>('idle'),[error,setError]=useState('');
+ const [state,setState]=useState<'idle'|'starting'|'recording'|'thinking'|'missing'|'kit'|'corrupt'|'downloading'>('idle'),[error,setError]=useState('');
  const [level,setLevel]=useState(0);
  const device=useRef<Device>('gpu'),quality=useRef<Quality>('small'),session=useRef<ReturnType<typeof createVoiceSession>|null>(null),generation=useRef(0),permission=useRef<string|null>(null),stopping=useRef(false);
  if(!session.current)session.current=createVoiceSession({getUserMedia:()=>requestMicrophone(permission),cancelPermission:async()=>{const id=permission.current;permission.current=null;if(id)await invoke('voice_microphone_prompt',{active:false,id})},capture:stream=>capture(stream,setLevel,()=>void stop()),prepare:id=>invoke('voice_prepare',{quality:quality.current,device:device.current,id}),transcribe:(wav,id)=>invoke('voice_transcribe',{quality:quality.current,device:device.current,id,wav:Array.from(wav)}),cancel:id=>invoke('voice_cancel',{id})});
- useEffect(()=>()=>{void session.current?.cancel()},[]);
+ useEffect(()=>()=>{generation.current++;void session.current?.cancel().catch(()=>{})},[]);
  useEffect(()=>{if(!active){generation.current++;void session.current?.cancel();setState('idle')}},[active]);
  useEffect(()=>{if(state!=='recording')return;const timer=setTimeout(()=>void stop(),60000);return()=>clearTimeout(timer)},[state]);
  useEffect(()=>{if(state!=='recording'&&state!=='thinking')return;const cancelOnBlur=()=>void cancel();window.addEventListener('blur',cancelOnBlur);return()=>window.removeEventListener('blur',cancelOnBlur)},[state]);
@@ -110,16 +109,8 @@ export function VoiceInput({onText,active=true}:{onText:(text:string)=>void;acti
   if(n!==generation.current)return;
   quality.current=q;
   if(status==='downloading'){setState('idle');setError('Дождитесь загрузки модели.');return}
-  if(status!=='installed'){setState(status==='corrupt'?'corrupt':'missing');return}
-  const d=await selectedDevice();
-  if(n!==generation.current)return;
-  if(d==='ane'){
-   const encoder=await invoke('voice_encoder_status',{quality:q});
-   if(n!==generation.current)return;
-   if(encoder==='downloading'){setState('idle');setError('Дождитесь загрузки кодировщика.');return}
-   if(encoder!=='installed'){setState('encoder');return}
-  }
-  device.current=d;
+  if(!devices.includes(status)){setState(status==='kit'?'kit':status==='corrupt'?'corrupt':'missing');return}
+  device.current=status;
   await session.current!.start();if(n===generation.current)setState('recording')}catch(e){if(n===generation.current){setState('idle');setError('Не удалось включить микрофон: '+String(e))}}}
  async function stop(){if(stopping.current)return;stopping.current=true;const n=generation.current;setState('thinking');try{const text=await session.current!.stop();if(n===generation.current){if(text)onText(text);else if(text==='')setError('Речь не распознана. Проверьте микрофон и попробуйте ещё раз.')}}catch(e){if(n===generation.current)setError('Не удалось распознать речь: '+String(e))}finally{if(n===generation.current)setState('idle')}}
  async function cancel(){generation.current++;await session.current!.cancel().catch(()=>{});setState('idle')}
@@ -130,5 +121,16 @@ export function VoiceInput({onText,active=true}:{onText:(text:string)=>void;acti
   catch(e){if(n===generation.current){setState(state);setError(String(e))}}
  }
  if(!/Mac/.test(navigator.platform))return null;
- return <span className="voice-control"><button type="button" title={state==='recording'?'Завершить запись':state==='thinking'||state==='starting'?'Отменить голосовой ввод':'Голосовой ввод'} aria-label={state==='recording'?'Завершить запись':state==='thinking'||state==='starting'?'Отменить голосовой ввод':'Голосовой ввод'} disabled={state==='downloading'} onClick={()=>void(state==='recording'?stop():state==='thinking'||state==='starting'?cancel():start())}>{state==='recording'?'■':state==='thinking'||state==='starting'?'×':<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v4m-4 0h8"/></svg>}</button>{state==='recording'&&<span className="voice-wave" role="status" aria-label="Идёт запись">{Array.from({length:48},(_,i)=><i key={i} style={{height:`${4+level*(8+i*7%13)}px`}}/>)}</span>}{(state==='starting'||state==='thinking')&&<span className="voice-feedback" role="status"><span className="voice-spinner" aria-hidden="true"/>{state==='starting'?'Подготовка микрофона…':'Распознаём речь…'}</span>}{(state==='missing'||state==='corrupt'||state==='encoder')&&<span className="voice-message">{state==='encoder'?'Кодировщик ANE · '+encoderSize[quality.current]+' МБ':(state==='corrupt'?'Повреждена модель ':'Нужна модель ')+choices.find(x=>x[0]===quality.current)?.[2]} <button type="button" onClick={()=>void download()}>{state==='corrupt'?'Переустановить':'Загрузить'}</button><button type="button" onClick={()=>setState('idle')}>×</button></span>}{state==='downloading'&&<span className="voice-message">Загрузка модели…</span>}{error&&<span className="voice-message" role="alert">{error}</span>}</span>
+ const needsDownload=state==='missing'||state==='corrupt'||state==='kit';
+ return <span className="voice-control"><button type="button" title={state==='recording'?'Завершить запись':state==='thinking'||state==='starting'?'Отменить голосовой ввод':'Голосовой ввод'} aria-label={state==='recording'?'Завершить запись':state==='thinking'||state==='starting'?'Отменить голосовой ввод':'Голосовой ввод'} disabled={state==='downloading'} onClick={()=>void(state==='recording'?stop():state==='thinking'||state==='starting'?cancel():start())}>{state==='recording'?'■':state==='thinking'||state==='starting'?'×':<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v4m-4 0h8"/></svg>}</button>{state==='recording'&&<span className="voice-wave" role="status" aria-label="Идёт запись">{Array.from({length:48},(_,i)=><i key={i} style={{height:`${4+level*(8+i*7%13)}px`}}/>)}</span>}{(state==='starting'||state==='thinking')&&<span className="voice-feedback" role="status"><span className="voice-spinner" aria-hidden="true"/>{state==='starting'?'Подготовка микрофона…':'Распознаём речь…'}</span>}{(needsDownload||state==='downloading'||error)&&
+  <span className="voice-message">
+   {error&&<span role="alert">{error}</span>}
+   {state==='downloading'&&<span role="status">Загрузка модели…</span>}
+   {needsDownload&&<span>{state==='kit'?'WhisperKit · '+kitSize[quality.current]+' МБ':(state==='corrupt'?'Повреждена модель ':'Нужна модель ')+choices.find(x=>x[0]===quality.current)?.[2]}</span>}
+   {state!=='downloading'&&<span className="voice-message-actions">
+    {needsDownload&&<button type="button" onClick={()=>void download()}>{state==='corrupt'?'Переустановить':'Загрузить'}</button>}
+    <button type="button" onClick={()=>{setState('idle');setError('')}}>Закрыть</button>
+   </span>}
+  </span>}
+ </span>
 }

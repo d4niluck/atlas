@@ -2,6 +2,8 @@ use std::{fs::{self,OpenOptions},io::{Read,Write},os::unix::{fs::{MetadataExt,Op
 use tauri::Manager;
 #[path="voice_ane.rs"]
 mod ane;
+#[path="voice_worker.rs"]
+mod worker;
 use ane::{VoiceCommand,Recognizer};
 static DOWNLOAD: Mutex<Option<String>> = Mutex::new(None);
 static DOWNLOAD_CHILD: Mutex<Option<(Child,PathBuf)>> = Mutex::new(None);
@@ -59,17 +61,27 @@ pub fn voice_set_device(app:tauri::AppHandle,device:String)->Result<(),String>{
  write_preference(&super::model_data_dir(&app)?,"voice-device",&device)
 }
 #[tauri::command]
-pub async fn voice_encoder_status(app:tauri::AppHandle,quality:String)->Result<String,String>{
- let path=dir(&app)?;
- if DOWNLOAD.lock().map_err(|_|"Ошибка загрузки")?.as_deref()==Some(&quality){return Ok("downloading".into())}
- tauri::async_runtime::spawn_blocking(move||ane::installed(&path,&quality).map(|ok|if ok{"installed".into()}else{"encoder".into()})).await.map_err(|e|e.to_string())?
-}
-#[tauri::command]
 pub fn voice_get_quality(app:tauri::AppHandle)->Result<String,String>{let _guard=QUALITY_GATE.lock().map_err(|_|"Не удалось прочитать настройки")?;get_quality(&super::model_data_dir(&app)?)}
 #[tauri::command]
 pub fn voice_set_quality(app:tauri::AppHandle,quality:String)->Result<(),String>{let _guard=QUALITY_GATE.lock().map_err(|_|"Не удалось сохранить настройки")?;set_quality(&super::model_data_dir(&app)?,&quality)}
 #[tauri::command]
-pub async fn voice_model_status(app:tauri::AppHandle,quality:String)->Result<String,String>{let(name,sha,size)=model(&quality)?;if DOWNLOAD.lock().map_err(|_|"Ошибка загрузки")?.as_deref()==Some(&quality){return Ok("downloading".into())}let path=dir(&app)?.join(name);tauri::async_runtime::spawn_blocking(move||model_status(&path,sha,size)).await.map_err(|e|e.to_string())?}
+pub async fn voice_model_status(app:tauri::AppHandle,quality:String,device:Option<String>)->Result<String,String>{
+ let(name,sha,size)=model(&quality)?;
+ let for_capture=device.is_none();
+ let device=match device{Some(d)=>d,None=>voice_get_device(app.clone())?};
+ ane::check_device(&device)?;
+ if DOWNLOAD.lock().map_err(|_|"Ошибка загрузки")?.as_deref()==Some(&quality){return Ok("downloading".into())}
+ let path=dir(&app)?;
+ tauri::async_runtime::spawn_blocking(move||{
+  if device=="ane" {
+   if !ane::installed(&path,&quality)?{return Ok("kit".to_owned())}
+  }else{
+   let status=model_status(&path.join(name),sha,size)?;
+   if status!="installed"{return Ok(status)}
+  }
+  Ok(if for_capture{device}else{"installed".into()})
+ }).await.map_err(|e|e.to_string())?
+}
 fn bounded_hash(mut command:Command,timeout:Duration)->Result<std::process::Output,String>{
  let mut child=command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;let deadline=std::time::Instant::now()+timeout;
  loop{match child.try_wait(){Ok(Some(_))=>return child.wait_with_output().map_err(|e|e.to_string()),Ok(None)=>{},Err(e)=>{let _=child.kill();let _=child.wait();return Err(e.to_string())}}
@@ -82,9 +94,12 @@ fn model_status(path:&Path,sha:&str,size:u64)->Result<String,String>{
  let modified=metadata.modified().map_err(|e|e.to_string())?;
  let mut cache=MODEL_CACHE.lock().map_err(|_|"Ошибка проверки модели")?;
  if cache.iter().any(|(p,n,t,h,dev,ino,ctime,ctime_ns)|p==path&&*n==size&&*t==modified&&h==sha&&*dev==metadata.dev()&&*ino==metadata.ino()&&*ctime==metadata.ctime()&&*ctime_ns==metadata.ctime_nsec()){return Ok("installed".into())}
- let mut command=Command::new("/usr/bin/shasum");command.args(["-a","256"]).arg(path);let digest=bounded_hash(command,Duration::from_secs(30))?;
+ use sha2::{Digest,Sha256};
+ let mut digest=Sha256::new();
+ let file=fs::File::open(path).map_err(|e|e.to_string())?;
+ std::io::copy(&mut file.take(size+1),&mut digest).map_err(|e|e.to_string())?;
  let unchanged=fs::metadata(path).is_ok_and(|m|m.len()==size&&m.modified().ok()==Some(modified)&&m.dev()==metadata.dev()&&m.ino()==metadata.ino()&&m.ctime()==metadata.ctime()&&m.ctime_nsec()==metadata.ctime_nsec());
- if unchanged&&digest.status.success()&&String::from_utf8_lossy(&digest.stdout).split_whitespace().next()==Some(sha){cache.retain(|entry|entry.0!=path);if cache.len()>=24{cache.remove(0);}cache.push((path.to_path_buf(),size,modified,sha.to_owned(),metadata.dev(),metadata.ino(),metadata.ctime(),metadata.ctime_nsec()));Ok("installed".into())}else{Ok("corrupt".into())}
+ if unchanged&&format!("{:x}",digest.finalize())==sha{cache.retain(|entry|entry.0!=path);if cache.len()>=96{cache.remove(0);}cache.push((path.to_path_buf(),size,modified,sha.to_owned(),metadata.dev(),metadata.ino(),metadata.ctime(),metadata.ctime_nsec()));Ok("installed".into())}else{Ok("corrupt".into())}
 }
 #[tauri::command]
 pub async fn voice_repair_model(app:tauri::AppHandle,quality:String)->Result<(),String>{
@@ -94,13 +109,17 @@ pub async fn voice_repair_model(app:tauri::AppHandle,quality:String)->Result<(),
  *DOWNLOAD.lock().map_err(|_|"Ошибка загрузки")?=None;result?
 }
 #[tauri::command]
-pub async fn voice_download_model(app:tauri::AppHandle,quality:String,encoder:Option<bool>)->Result<(),String>{
+pub async fn voice_download_model(app:tauri::AppHandle,quality:String,whisperkit:Option<bool>)->Result<(),String>{
  let(name,sha,size)=model(&quality)?;let path=dir(&app)?;
  {let _gate=super::DOWNLOAD_GATE.lock().map_err(|_|"Ошибка загрузки")?;let mut active=DOWNLOAD.lock().map_err(|_|"Ошибка загрузки")?;if active.is_some(){return Err("Другая модель уже загружается".into())}*active=Some(quality.clone())}
- let result=tauri::async_runtime::spawn_blocking(move||if encoder==Some(true){ane::install(&path,&quality)}else{download(&path,name,sha,size)}).await.map_err(|e|e.to_string());
+ let result=tauri::async_runtime::spawn_blocking(move||if whisperkit==Some(true){ane::install(&path,&quality)}else{download(&path,name,sha,size)}).await.map_err(|e|e.to_string());
  *DOWNLOAD.lock().map_err(|_|"Ошибка загрузки")?=None;result?
 }
 fn download(path:&Path,name:&str,sha:&str,size:u64)->Result<(),String>{
+  let url=format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/{name}");
+ download_file(path,name,sha,size,&url)
+}
+fn download_file(path:&Path,name:&str,sha:&str,size:u64,url:&str)->Result<(),String>{
  fs::create_dir_all(path).map_err(|e|e.to_string())?;let dest=path.join(name);if dest.exists(){
   if !fs::metadata(&dest).is_ok_and(|m|m.is_file()&&m.len()==size){return Err("Файл модели повреждён".into())}
   let digest=Command::new("/usr/bin/shasum").args(["-a","256"]).arg(&dest).output().map_err(|e|e.to_string())?;
@@ -109,14 +128,15 @@ fn download(path:&Path,name:&str,sha:&str,size:u64)->Result<(),String>{
  let tmp=path.join(format!(".atlas-voice-{}-{}",std::process::id(),name));
  let file=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
  let run=||->Result<(),String>{
-  let url=format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/{name}");
+
   let mut active=DOWNLOAD_CHILD.lock().map_err(|_|"Ошибка загрузки")?;
   if SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst){return Err("Atlas завершает работу".into())}
-  let child=Command::new("/usr/bin/curl").args(["--fail","--location","--silent","--show-error","--max-time","3600",&url]).stdout(Stdio::from(file)).spawn().map_err(|e|e.to_string())?;
+  let child=Command::new("/usr/bin/curl").args(["-q","--proto","=https","--max-filesize",&size.to_string(),"--fail","--location","--silent","--show-error","--max-time","3600",&url]).stdout(Stdio::from(file)).spawn().map_err(|e|e.to_string())?;
   *active=Some((child,tmp.clone()));drop(active);
   let status=loop{std::thread::sleep(Duration::from_millis(50));let mut active=DOWNLOAD_CHILD.lock().map_err(|_|"Ошибка загрузки")?;let child=&mut active.as_mut().ok_or("Загрузка отменена")?.0;if let Some(status)=child.try_wait().map_err(|e|e.to_string())?{active.take();break status}};
   if !status.success()||fs::metadata(&tmp).map_err(|e|e.to_string())?.len()!=size{return Err("Не удалось загрузить модель".into())}
-  let digest=Command::new("/usr/bin/shasum").args(["-a","256"]).arg(&tmp).output().map_err(|e|e.to_string())?;
+  let mut hash=Command::new("/usr/bin/shasum");hash.args(["-a","256"]).arg(&tmp);
+  let digest=bounded_hash(hash,Duration::from_secs(60))?;
   if !digest.status.success()||String::from_utf8_lossy(&digest.stdout).split_whitespace().next()!=Some(sha){return Err("Модель не прошла проверку".into())}
   fs::hard_link(&tmp,&dest).map_err(|e|e.to_string())?;Ok(())};
  let result=run();let _=fs::remove_file(tmp);result
@@ -132,7 +152,7 @@ pub fn voice_cancel(id:String)->Result<(),String>{
  let mut cancelled=CANCELLED.lock().map_err(|_|"Ошибка остановки")?;
  if cancelled.len()>=128{cancelled.remove(0);}
  cancelled.push(id.clone());let prepared=if warm.as_ref().is_some_and(|entry|entry.id==id){warm.take()}else{None};
- drop(cancelled);drop(warm);drop(active);
+ drop(cancelled);worker::cancel(&id);drop(warm);drop(active);
  if let Some(mut prepared)=prepared{let _=prepared.child.kill();let _=prepared.child.wait();let _=prepared.reader.join();}
  Ok(())
 }
@@ -144,15 +164,20 @@ fn prepare_process(executable:&impl VoiceCommand,model:&Path,id:&str)->Result<()
  let active=ACTIVE.lock().map_err(|_|"Ошибка распознавания")?;let mut warm=PREWARM.lock().map_err(|_|"Ошибка распознавания")?;
  if SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst){return Err("Atlas завершает работу".into())}
  {let mut cancelled=CANCELLED.lock().map_err(|_|"Ошибка остановки")?;if let Some(i)=cancelled.iter().position(|x|x==id){cancelled.remove(i);return Err("Распознавание остановлено".into())}}
- if active.is_some()||warm.is_some(){return Err("Распознавание уже выполняется".into())}
+ if active.is_some()||warm.is_some()||worker::busy(){return Err("Распознавание уже выполняется".into())}
  let mut child=executable.command().arg("-m").arg(model).args(["-f","-","-otxt","-of","-","-l","auto","-nt","-t","4"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
  let stdout=match child.stdout.take(){Some(v)=>v,None=>{let _=child.kill();let _=child.wait();return Err("Не удалось прочитать результат распознавания".into())}};
  *warm=Some(Prepared{id:id.to_owned(),device:executable.device().to_owned(),model:model.to_path_buf(),child,reader:output_reader(stdout)});Ok(())
 }
 #[tauri::command]
 pub async fn voice_prepare(app:tauri::AppHandle,quality:String,device:String,id:String)->Result<(),String>{
- let(name,sha,size)=model(&quality)?;let model_path=dir(&app)?.join(name);let executable=Recognizer::new(app.path().resource_dir().map_err(|e|e.to_string())?,device)?;
- tauri::async_runtime::spawn_blocking(move||{if model_status(&model_path,sha,size)?!="installed"{return Err("Сначала загрузите модель распознавания".into())}ane::require(model_path.parent().ok_or("Не найден каталог моделей")?,&quality,executable.device())?;prepare_process(&executable,&model_path,&id)}).await.map_err(|e|e.to_string())?
+ let(name,sha,size)=model(&quality)?;
+ if device=="ane"{
+  if id.is_empty()||id.len()>64||!id.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){return Err("Некорректный идентификатор".into())}
+  return worker::run(app,quality,id,None).await.map(|_|());
+ }
+ let model_path=dir(&app)?.join(name);let executable=Recognizer::new(app.path().resource_dir().map_err(|e|e.to_string())?,device)?;
+ tauri::async_runtime::spawn_blocking(move||{if model_status(&model_path,sha,size)?!="installed"{return Err("Сначала загрузите модель распознавания".into())}prepare_process(&executable,&model_path,&id)}).await.map_err(|e|e.to_string())?
 }
 const VOICE_TIMEOUT:&str="Превышено время распознавания";
 fn discard_prepared(id:&str){
@@ -197,10 +222,10 @@ pub async fn voice_transcribe(app:tauri::AppHandle,quality:String,device:String,
  let(name,sha,size)=validate_request(&quality,&id,&wav)?;
  // Only exact digital silence is skipped: low-volume speech must reach Whisper.
  if pcm_is_digital_silence(&wav[44..]){let _=voice_cancel(id);return Ok(String::new())}
+ if device=="ane"{return worker::run(app,quality,id,Some(wav)).await}
  let model_path=dir(&app).map_err(|e|{let _=voice_cancel(id.clone());e})?.join(name);if !fs::metadata(&model_path).is_ok_and(|m|m.is_file()&&m.len()==size){let _=voice_cancel(id);return Err("Сначала загрузите модель распознавания".into())}
  let executable=app.path().resource_dir().map_err(|e|e.to_string()).and_then(|path|Recognizer::new(path,device)).map_err(|e|{let _=voice_cancel(id.clone());e})?;
  let cleanup_id=id.clone();match tauri::async_runtime::spawn_blocking(move||{if !matches!(model_status(&model_path,sha,size),Ok(status) if status=="installed"){let _=voice_cancel(id);return Err("Файл модели повреждён".into())}
-  if let Err(e)=ane::require(model_path.parent().ok_or("Не найден каталог моделей")?,&quality,executable.device()){let _=voice_cancel(id);return Err(e)}
   transcribe_with_prepared(&executable,&model_path,&id,&wav)}).await{Ok(result)=>result,Err(e)=>{let _=voice_cancel(cleanup_id);Err(e.to_string())}}
 }
 fn transcribe(executable:&impl VoiceCommand,model:&Path,id:&str,wav:&[u8])->Result<String,String>{
@@ -215,7 +240,7 @@ fn transcribe_until(executable:&impl VoiceCommand,model:&Path,id:&str,wav:&[u8],
   file.write_all(wav).map_err(|e|e.to_string())?;drop(file);
   let mut active=ACTIVE.lock().map_err(|_|"Ошибка распознавания")?;
   if SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst){return Err("Atlas завершает работу".into())}
-  if PREWARM.lock().map_err(|_|"Ошибка распознавания")?.is_some(){return Err("Распознавание уже выполняется".into())}
+  if worker::busy()||PREWARM.lock().map_err(|_|"Ошибка распознавания")?.is_some(){return Err("Распознавание уже выполняется".into())}
   {let mut cancelled=CANCELLED.lock().map_err(|_|"Ошибка остановки")?;if let Some(i)=cancelled.iter().position(|x|x==id){cancelled.remove(i);return Err("Распознавание остановлено".into())}}
   if active.is_some(){return Err("Распознавание уже выполняется".into())}
   let lock_fd=record.lock_fd();
@@ -237,6 +262,7 @@ fn clean_voice_output(text:&str)->String{text.replace("[BLANK_AUDIO]", "").trim(
 fn pcm_is_digital_silence(samples:&[u8])->bool{samples.iter().all(|x|*x==0)}
 pub fn shutdown(){
  SHUTTING_DOWN.store(true,std::sync::atomic::Ordering::SeqCst);
+ worker::shutdown();
  if let Ok(mut active)=ACTIVE.lock(){if let Some((_,mut child,_))=active.take(){let _=child.kill();let _=child.wait();}}
  if let Ok(mut warm)=PREWARM.lock(){if let Some(mut entry)=warm.take(){let _=entry.child.kill();let _=entry.child.wait();let _=entry.reader.join();}}
  if let Ok(workers)=VOICE_WORKERS.0.lock(){drop(VOICE_WORKERS.1.wait_timeout_while(workers,Duration::from_secs(2),|count|*count>0));}
