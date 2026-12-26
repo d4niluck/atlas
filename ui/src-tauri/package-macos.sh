@@ -42,7 +42,7 @@ if (( $# >= 8 )); then native_target=${8:A}; [[ -d "$native_target" ]] || { prin
 if (( $# >= 9 )); then app_target=${9:A}; [[ -d "$app_target" ]] || { print -u2 'App target directory does not exist'; exit 2; }; fi
 if (( $# < 10 )); then print -u2 'A compiled whisper.cpp bin directory is required'; exit 2; fi
 whisper_dir=${10:A}
-[[ -x $whisper_dir/whisper-cli ]] || { print -u2 'Missing whisper-cli'; exit 2; }
+[[ -x $whisper_dir/whisper-cli && -x $whisper_dir/whisper-ane ]] || { print -u2 'Missing whisper-cli or whisper-ane'; exit 2; }
 print 'Building interface…'
 (cd "$src/ui" && npm run build -- --configLoader runner)
 print 'Building backend and proxy…'
@@ -66,7 +66,7 @@ if (( $# == 12 )); then
   sh "$src/native/atlas-ane/build.sh" "$res/llama" "${11:A}" "${12:A}"
 fi
 mkdir -p "$res/whisper"
-cp -L "$whisper_dir/whisper-cli" "$res/whisper/"
+cp -L "$whisper_dir/whisper-cli" "$whisper_dir/whisper-ane" "$res/whisper/"
 cp -L "$whisper_dir/"*.dylib "$res/whisper/"
 for binary in "$res/whisper/"*; do
   if file "$binary" | grep -q Mach-O; then

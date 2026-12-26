@@ -30,3 +30,11 @@
 .voice-field:has(.voice-feedback) input,.voice-field:has(.voice-feedback) textarea{color:transparent;-webkit-text-fill-color:transparent;caret-color:transparent}
 .voice-field:has(.voice-feedback) input::placeholder,.voice-field:has(.voice-feedback) textarea::placeholder{opacity:0}
 .voice-field:has(.voice-feedback) input::selection,.voice-field:has(.voice-feedback) textarea::selection{background:transparent}
+
+.voice-devices{display:flex;gap:4px;padding:4px;margin:12px 0 8px;border-radius:10px;background:#8882a326}
+.voice-devices button{flex:1;padding:7px 12px;border:0;border-radius:7px;background:transparent;color:inherit;font-weight:600}
+.voice-devices button:hover:not(:disabled):not([aria-pressed=true]){background:#9988ce30}
+.voice-devices button[aria-pressed=true]{background:#6054a7;color:white}
+.voice-devices button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.voice-device-info{font-size:13px;line-height:1.45;margin:10px 0 12px}
+.search-settings-content .voice-install{min-height:36px;font-size:14px;justify-content:center;text-align:center}
