@@ -228,6 +228,12 @@ impl Encoder {
     }
     Err("model process did not become ready".into())
  }
+ pub fn uses_ane(&self)->bool {self.ane.is_some()}
+ pub fn encode_documents(&self, texts:&[&str],keep:&dyn Fn()->bool)->Result<Vec<Vec<f32>>,String>{
+    let channel=self.ane.as_ref().ok_or("ANE unavailable")?;
+    let inputs:Vec<_>=texts.iter().map(|t|prompt(t,false)).collect();
+    channel.documents(&inputs,keep)
+ }
  pub fn supports_images(&self)->bool {self.images}
  pub fn encode_image(&self,bytes:&[u8],mime:&str)->Result<Vec<f32>,String>{
     use base64::Engine;

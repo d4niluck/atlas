@@ -8,6 +8,10 @@ use atlas_llama_probe::Encoder;
 pub const INDEX_ABORT_PREFIX:&str = "atlas-index-abort: ";
 pub fn index_abort_error(error:&str)->bool { error.starts_with(INDEX_ABORT_PREFIX) }
 pub trait IndexEncoder {
+ fn pipelined(&self)->bool {false}
+ fn encode_window(&self, texts:&[&str])->Result<Vec<Vec<f32>>,String>{
+    texts.iter().map(|text|self.encode(text,false)).collect()
+ }
  fn identity(&self)->&str; fn alternate_identity(&self)->&str; fn diagnostic(&self)->&str; fn matches_identity(&self,value:&str)->bool;
  fn supports_images(&self)->bool; fn encode(&self,text:&str,query:bool)->Result<Vec<f32>,String>;
  fn encode_image(&self,bytes:&[u8],mime:&str)->Result<Vec<f32>,String>;
@@ -33,6 +37,34 @@ fn digest(path:&Path)->Result<String,String>{let mut file=std::fs::File::open(pa
 pub fn embedding_text<'a>(_field:&str,_title:&str,text:&'a str)->&'a str{text}
 fn input_hash(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
 fn reusable(dir:&Path,model:&impl IndexEncoder)->(std::collections::HashMap<String,Box<[f32;512]>>,std::collections::HashSet<String>){overlay_gen::reusable_vectors(dir,model).unwrap_or_default()}
+
+// Keep each model permit short and stage only a bounded window. The caller
+// still publishes rows in their original order, including repeated fragments.
+const WINDOW: usize = 4;
+fn missing_vectors<'a>(
+    model: &impl IndexEncoder,
+    texts: impl Iterator<Item=&'a str>,
+    cached: impl Fn(&str)->bool,
+    keep: &impl Fn()->bool,
+) -> Result<Vec<(String,[f32;512])>,String> {
+    let mut keys = Vec::new();
+    let mut inputs = Vec::new();
+    for text in texts.take(WINDOW) {
+        let key = input_hash(text);
+        if !cached(&key) && !keys.contains(&key) {
+            keys.push(key);
+            inputs.push(text);
+        }
+    }
+    if inputs.is_empty() {return Ok(Vec::new())}
+    if !keep() {return Err("indexing cancelled".into())}
+    let vectors = model.encode_window(&inputs)?;
+    if !keep() {return Err("indexing cancelled".into())}
+    if vectors.len() != keys.len() {return Err("invalid ANE response length".into())}
+    keys.into_iter().zip(vectors).map(|(key,v)|{
+        Ok((key,v.try_into().map_err(|_|"invalid dimensions")?))
+    }).collect()
+}
 
 fn encode_cached(model:&impl IndexEncoder,text:&str,cache:&mut std::collections::HashMap<String,Box<[f32;512]>>,count:&mut usize,should_continue:&impl Fn()->bool)->Result<([f32;512],String),String>{let key=input_hash(text);if let Some(v)=cache.get(&key){return Ok((**v,key))}if !should_continue(){return Err("indexing cancelled".into())}let v:[f32;512]=model.encode(text,false)?.try_into().map_err(|_|"invalid dimensions")?;*count+=1;cache.insert(key.clone(),Box::new(v));Ok((v,key))}
 pub struct Source<'a> { pub id: &'a str, pub title: &'a str, pub body: &'a str, pub description: &'a str }
@@ -79,7 +111,50 @@ fn prepare_sources_with_progress_mode(model:&impl IndexEncoder,docs:&[Source<'_>
   if hidden_set.contains(doc.id)&&!indexed_ids.contains(doc.id){continue}
   for (field,text) in [("body",doc.body),("description",doc.description)] {
    if text.trim().is_empty(){continue}
-   let pieces=chunk::chunks_cancellable(text,1000,&should_continue)?;let total=pieces.len();progress(doc.title,0,total);for (completed,c) in pieces.into_iter().enumerate() {if !should_continue(){return Err("indexing cancelled".into())}let fragment=c["text"].as_str().ok_or("missing text")?;let input=embedding_text(field,doc.title,fragment);let (vector,key)=if hidden_set.contains(doc.id){let key=input_hash(input);match cache.get(&key){Some(v)=>(**v,key),None=>continue}}else if reuse_existing{encode_cached(model,input,&mut cache,&mut encoded_count,&should_continue)?}else{if !should_continue(){return Err("indexing cancelled".into())}let key=input_hash(input);let vector:[f32;512]=model.encode(input,false)?.try_into().map_err(|_|"invalid dimensions")?;encoded_count+=1;(vector,key)};index.add(&[vector]).map_err(str::to_string)?;meta.push(json!({"id":doc.id,"title":doc.title,"field":field,"input_hash":key,"text":fragment,"start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}));progress(doc.title,completed+1,total);}
+   let pieces=chunk::chunks_cancellable(text,1000,&should_continue)?;let total=pieces.len();progress(doc.title,0,total);
+   let mut pieces = pieces.into_iter();
+   let mut completed = 0;
+   let mut pending = std::collections::HashMap::new();
+   while !pieces.as_slice().is_empty() {
+       if model.pipelined() && !hidden_set.contains(doc.id) {
+           pending.clear();
+           let inputs = pieces.as_slice().iter().take(WINDOW)
+               .filter_map(|row|row["text"].as_str())
+               .map(|s|embedding_text(field,doc.title,s));
+           let fresh = missing_vectors(model,inputs,|k|reuse_existing && cache.contains_key(k),&should_continue)?;
+           encoded_count += fresh.len();
+           for (key,v) in fresh {
+               if reuse_existing {cache.insert(key,Box::new(v));}
+               else {pending.insert(key,v);}
+           }
+       }
+       for c in pieces.by_ref().take(WINDOW) {
+           completed += 1;
+           if !should_continue() {return Err("indexing cancelled".into())}
+           let fragment = c["text"].as_str().ok_or("missing text")?;
+           let input = embedding_text(field,doc.title,fragment);
+           let (vector,key) = if hidden_set.contains(doc.id) {
+               let key = input_hash(input);
+               match cache.get(&key) {Some(v)=>(**v,key), None=>continue}
+           } else if model.pipelined() {
+               let key = input_hash(input);
+               let vector = if reuse_existing {cache.get(&key).map(|v|**v)} else {pending.get(&key).copied()};
+               (vector.ok_or("missing ANE vector")?,key)
+           } else if reuse_existing {
+               encode_cached(model,input,&mut cache,&mut encoded_count,&should_continue)?
+           } else {
+               if !should_continue() {return Err("indexing cancelled".into())}
+               let key = input_hash(input);
+               let vector:[f32;512] = model.encode(input,false)?.try_into().map_err(|_|"invalid dimensions")?;
+               encoded_count+=1;
+               (vector,key)
+           };
+           index.add(&[vector]).map_err(str::to_string)?;
+           meta.push(json!({"id":doc.id,"title":doc.title,"field":field,"input_hash":key,"text":fragment,
+               "start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}));
+           progress(doc.title,completed,total);
+       }
+   }
   }
  }
  for image in images {let (id,title,bytes,mime)=match image{Ok(v)=>v,Err(e)=>{if !reuse_existing||index_abort_error(&e){return Err(e)}eprintln!("Atlas: image indexing skipped: {e}");continue}};if !should_continue(){return Err("indexing cancelled".into())}let key=format!("image:{:x}",Sha256::digest(&bytes));let vector=if hidden_set.contains(id.as_str()){match cache.get(&key){Some(v)=>**v,None=>continue}}else if let Some(v)=cache.get(&key).filter(|_|reuse_existing){**v}else{let v:[f32;512]=match model.encode_image(&bytes,&mime).and_then(|v|v.try_into().map_err(|_|"invalid dimensions".into())){Ok(v)=>v,Err(e)=>{if index_abort_error(&e){return Err(format!("{e} ({title})"))} eprintln!("Atlas: image indexing skipped: {e}");continue}};cache.insert(key.clone(),Box::new(v));encoded_count+=1;v};index.add(&[vector]).map_err(str::to_string)?;meta.push(json!({"id":id,"title":title,"field":"image","input_hash":key,"text":"","start":null,"end":null}));}

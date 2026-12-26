@@ -10,37 +10,33 @@ let table=try Data(contentsOf:URL(fileURLWithPath:path),options:.alwaysMapped)
 guard offset>=0,offset<=table.count-262144*1024 else {throw Failure.table}
 guard init_vocab(path)==1 else {throw Failure.vocab}
 defer {release_vocab()}
-let config=MLModelConfiguration()
-config.computeUnits = .cpuAndNeuralEngine
-var models=[Int:MLModel]()
-var recent=[Int]()
-func predict(_ text:String)throws->[Float] {
-    var ids=[Int32](repeating:0,count:2048)
-    let len=text.utf8.count
-    guard len<=4_194_304 else {throw Failure.length}
-    let count=Int(encode(text,Int32(len),&ids,2048))
-    guard count>0,let n=[32, 192, 256, 416, 480, 576, 672, 800, 960, 1120, 1248, 1408, 1568, 1728, 1888, 2048].first(where:{$0>=count}) else {throw Failure.length}
-    do {
-        return try embedding(ids, count: count, length: n)
-    } catch Failure.invalidNorm where n == 32 || n == 192 || n == 416 {
-        // These graphs sum in FP16 before projection, which can overflow.
-        // Retry once with masked mean pooling over the same tokens. Final
-        // L2 normalization removes the constant scale from padding.
-        return try embedding(ids, count: count, length: n <= 192 ? 256 : 480)
-    }
+// Only the inference thread accesses Core ML models. Keep all five shapes
+// resident once used, so an interactive query never evicts a document graph.
+var models = [Int: MLModel]()
+func model(_ n: Int) throws -> MLModel {
+    if let m = models[n] { return m }
+    let config = MLModelConfiguration()
+    config.computeUnits = .cpuAndNeuralEngine
+    config.functionName = "length\(n)"
+    let m = try MLModel(contentsOf: root.appendingPathComponent("AtlasANE.mlmodelc"), configuration: config)
+    models[n] = m
+    return m
 }
 
-func embedding(_ ids: [Int32], count: Int, length n: Int) throws -> [Float] {
-    if models[n]==nil {
-        let package=root.appendingPathComponent("AtlasANE.mlmodelc")
-        config.functionName="length\(n)"
-        models[n]=try MLModel(contentsOf:package,configuration:config)
-        if recent.count == 3 {models.removeValue(forKey:recent.removeFirst())}
-    }
-    recent.removeAll{$0==n}
-    recent.append(n)
-    let x=try MLMultiArray(shape:[NSNumber(value:n),512],dataType:.float32)
-    let mask=try MLMultiArray(shape:[NSNumber(value:n)],dataType:.float32)
+struct Input {
+    let n: Int
+    let features: MLFeatureProvider
+}
+
+func prepare(_ text: String, force: Int? = nil) throws -> Input {
+    guard text.utf8.count <= 4_194_304 else { throw Failure.length }
+    var ids = [Int32](repeating: 0, count: 2048)
+    let count = Int(encode(text, Int32(text.utf8.count), &ids, 2048))
+    guard count > 0, let n = force ?? [32, 320, 416, 672, 2048].first(where: { $0 >= count }),
+          count <= n else { throw Failure.length }
+    let dims = [NSNumber(value: n)]
+    let x=try MLMultiArray(shape:dims+[512],dataType:.float32)
+    let mask=try MLMultiArray(shape:dims,dataType:.float32)
     let a=x.dataPointer.assumingMemoryBound(to:Float.self)
     let b=mask.dataPointer.assumingMemoryBound(to:Float.self)
     a.initialize(repeating:0,count:n*512)
@@ -50,12 +46,16 @@ func embedding(_ ids: [Int32], count: Int, length n: Int) throws -> [Float] {
         for t in 0..<count {
             let id=Int(ids[t])
             guard (0..<262144).contains(id) else {throw Failure.table}
-            b[t]=1
-            for j in 0..<512 {a[t*512+j]=Float(bitPattern:UInt32(src[id*512+j])<<16)}
+            let pos=t
+            b[pos]=1
+            for j in 0..<512 {a[pos*512+j]=Float(bitPattern:UInt32(src[id*512+j])<<16)}
         }
     }
-    let input=try MLDictionaryFeatureProvider(dictionary:["tokens":x,"valid":mask])
-    let output=try models[n]!.prediction(from:input)
+    return Input(n: n, features: try MLDictionaryFeatureProvider(dictionary: ["tokens":x, "valid":mask]))
+}
+
+func predict(_ input: Input) throws -> [Float] {
+    let output = try model(input.n).prediction(from: input.features)
     guard let key=output.featureNames.first, let y=output.featureValue(for:key)?.multiArrayValue,y.count==512 else {throw Failure.output}
     let values=(0..<512).map{y[$0].floatValue}
     let norm=sqrt(values.reduce(0.0){$0+Double($1)*Double($1)})
@@ -63,17 +63,59 @@ func embedding(_ ids: [Int32], count: Int, length n: Int) throws -> [Float] {
     return values.map{Float(Double($0)/norm)}
 }
 
-// One JSON string per request. Each reply is one status byte followed by
-// 512 little-endian Float32 values on success. The private channel has one caller.
+
+// A single producer prepares at most one future input. On error drain that
+// task before reading the next request (the tokenizer is shared).
+final class Pending {
+    private let ready = DispatchSemaphore(value: 0)
+    private var result: Result<Input, Error>?
+    init(_ text: String) {
+        queue.async {
+            autoreleasepool { self.result = Result { try prepare(text) } }
+            self.ready.signal()
+        }
+    }
+    func take() throws -> Input {
+        ready.wait()
+        return try result!.get()
+    }
+}
+let queue = DispatchQueue(label: "atlas.ane.prepare", qos: .userInitiated)
 let output = FileHandle.standardOutput
+
+func process(_ texts: [String]) throws {
+    guard (1...4).contains(texts.count) else { throw Failure.length }
+    defer { if texts.count > 1 { queue.sync {} } }
+    var pending: Pending?
+    for i in texts.indices {
+        let input = try pending?.take() ?? prepare(texts[i])
+        if i+1 < texts.count { pending = Pending(texts[i+1]) }
+        let values: [Float]
+        do {
+            values = try predict(input)
+        } catch Failure.invalidNorm where input.n == 32 {
+            // length32 sums in FP16. All other graphs use masked mean.
+            let alternate = try queue.sync { try prepare(texts[i], force: 320) }
+            values = try predict(alternate)
+        }
+        var reply = Data([0])
+        values.withUnsafeBytes { reply.append(contentsOf: $0) }
+        output.write(reply)
+    }
+}
+
+// One JSON string (legacy single request) or up to four strings per line.
+// Emit one status + vector per input, or a terminal error for the whole suffix.
 while let line = readLine() {
     autoreleasepool {
         do {
-            let text = try JSONDecoder().decode(String.self, from: Data(line.utf8))
-            let values = try predict(text)
-            var reply = Data([0])
-            values.withUnsafeBytes { reply.append(contentsOf: $0) }
-            output.write(reply)
+            let data = Data(line.utf8)
+            let decoder = JSONDecoder()
+            if data.first == Character("[").asciiValue {
+                try process(decoder.decode([String].self, from: data))
+            } else {
+                try process([decoder.decode(String.self, from: data)])
+            }
         } catch Failure.length {
             output.write(Data([1]))
         } catch {
