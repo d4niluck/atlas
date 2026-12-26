@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
  let port=listener.server_addr().to_ip().ok_or("non-IP listener")?.port();
  println!("{port}"); io::stdout().flush()?;
  let agent=ureq::AgentBuilder::new().redirects(0).timeout_connect(std::time::Duration::from_secs(5)).timeout_read(std::time::Duration::from_secs(30)).timeout_write(std::time::Duration::from_secs(30)).build();
+ let chat_agent=ureq::AgentBuilder::new().redirects(0).timeout_connect(std::time::Duration::from_secs(5)).timeout_read(std::time::Duration::from_secs(330)).timeout_write(std::time::Duration::from_secs(30)).build();
  let rag_agent=ureq::AgentBuilder::new().redirects(0).timeout_connect(std::time::Duration::from_secs(5)).timeout_read(std::time::Duration::from_secs(180)).timeout_write(std::time::Duration::from_secs(30)).build();
  // Transfers can legitimately exceed the search timeout; wait for the backend result.
  let transfer_agent=ureq::AgentBuilder::new().redirects(0).timeout_connect(std::time::Duration::from_secs(5)).build();
@@ -19,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
  for mut req in listener.incoming_requests() {
   if active.fetch_add(1,Ordering::SeqCst)>=16 { active.fetch_sub(1,Ordering::SeqCst); let _=req.respond(Response::empty(503)); continue; }
   let active=active.clone();
-  let root=root.clone(); let bootstrap=bootstrap.clone(); let token=token.clone(); let cookie=cookie.clone(); let consumed=consumed.clone(); let agent=agent.clone(); let rag_agent=rag_agent.clone(); let transfer_agent=transfer_agent.clone();
+  let root=root.clone(); let bootstrap=bootstrap.clone(); let token=token.clone(); let cookie=cookie.clone(); let consumed=consumed.clone(); let agent=agent.clone(); let rag_agent=rag_agent.clone(); let chat_agent=chat_agent.clone(); let transfer_agent=transfer_agent.clone();
   std::thread::spawn(move || {
    struct Guard(Arc<AtomicUsize>); impl Drop for Guard { fn drop(&mut self){self.0.fetch_sub(1,Ordering::SeqCst);} } let _guard=Guard(active);
   let host=format!("127.0.0.1:{port}"); let origin=format!("http://{host}");
@@ -38,9 +39,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
   if route.contains('%')||route.contains('\\')||route.contains("//")||route.split('/').any(|part|part=="."||part=="..")||route.trim_end_matches('/')=="/api/workspaces/authorize" {let _=req.respond(Response::empty(403));return;}
 
   if path.starts_with("/api/") || path=="/api" {
-   let target=format!("http://127.0.0.1:{backend}{path}"); let route=path.split('?').next().unwrap_or("");let selected=if matches!(route.trim_end_matches('/'),"/api/workspaces/export"|"/api/workspaces/import"){&transfer_agent}else if route.ends_with("/rag/search") {&rag_agent} else {&agent}; let mut call=selected.request(req.method().as_str(),&target).set("X-Atlas-Token",&token);
+   let target=format!("http://127.0.0.1:{backend}{path}"); let route=path.split('?').next().unwrap_or("");let selected=if matches!(route.trim_end_matches('/'),"/api/workspaces/export"|"/api/workspaces/import"){&transfer_agent}else if route.ends_with("/chat/send"){&chat_agent} else if route.ends_with("/search") || matches!(route,"/api/workspaces/estimate-folder"|"/api/workspaces/connect-folder") {&rag_agent} else {&agent}; let mut call=selected.request(req.method().as_str(),&target).set("X-Atlas-Token",&token);
    for h in req.headers() { if h.field.equiv("Content-Type") || h.field.equiv("Content-Length") {call=call.set(h.field.as_str().as_str(),h.value.as_str());} }
-   let response=match call.send(req.as_reader()) {Ok(r)=>r,Err(ureq::Error::Status(_,r))=>r,Err(_)=>{let _=req.respond(Response::empty(502));return;}};
+   let response=match call.send(req.as_reader()) {Ok(r)=>r,Err(ureq::Error::Status(_,r))=>r,Err(_)=>{
+    let error=Response::from_string(r#"{"error":"Atlas не дождался ответа сервера. Проверьте состояние поиска и историю чата."}"#)
+      .with_status_code(502).with_header(Header::from_bytes("Content-Type","application/json; charset=utf-8").unwrap());
+    let _=req.respond(error);return;
+   }};
    let status=response.status(); let mut hs=Vec::new();
    for name in response.headers_names() { if ["content-length","transfer-encoding","connection","set-cookie"].contains(&name.to_ascii_lowercase().as_str()) { continue; } if let Some(v)=response.header(&name) {if let Ok(h)=Header::from_bytes(name.as_str(),v){hs.push(h);}} }
    let len=response.header("Content-Length").and_then(|s|s.parse::<usize>().ok()); let _=req.respond(Response::new(StatusCode(status),hs,response.into_reader(),len,None));return;

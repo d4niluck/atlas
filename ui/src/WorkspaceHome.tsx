@@ -1,4 +1,3 @@
-import {ConnectFolder} from './FolderSearch';
 import appConfig from "../src-tauri/tauri.conf.json";
 import React, {useState} from 'react';
 import {AgentSettings} from './AgentSettings';
@@ -6,7 +5,6 @@ import './workspace-portability.css';
 type Workspace={id:string;name:string;folder?:boolean;temporary?:boolean};
 type Transfer=Promise<{warning:string|null}|null>;
 type Props={
- onFolder:(item:Workspace)=>void;
  themeButton:React.ReactNode;
  onSearchSettings:()=>void;
  legacySkipped:boolean;
@@ -19,7 +17,7 @@ type Props={
  onImport:()=>Transfer;
  onExport:(ids:string[])=>Transfer;
 };
-export function WorkspaceHome({onFolder,themeButton,onSearchSettings,legacySkipped,workspaces,onOpen,onCreate,onDelete,onRename,onDuplicate,onImport,onExport}:Props){
+export function WorkspaceHome({themeButton,onSearchSettings,legacySkipped,workspaces,onOpen,onCreate,onDelete,onRename,onDuplicate,onImport,onExport}:Props){
  const [agentSettings,setAgentSettings]=useState(false);
  const [editing,setEditing]=useState<Workspace|null>(null),[editName,setEditName]=useState('');
  const [confirm,setConfirm]=useState<Workspace|null>(null),[busy,setBusy]=useState(false);
@@ -46,7 +44,6 @@ export function WorkspaceHome({onFolder,themeButton,onSearchSettings,legacySkipp
 </button>
 {themeButton}
 </div>
-<ConnectFolder onOpen={onFolder}/>
 <button className="primary" onClick={onCreate} disabled={busy}>＋ Создать пространство</button>
 </div></header>
  {legacySkipped&&<p role="alert" className="recovery-warning">Некоторые пространства недоступны в этой версии. Откройте их в Atlas 0.0.47. Исходные данные сохранены.</p>}{notice&&<p role="status">{notice}</p>}{warning&&<p role="alert" className="portable-error">{warning}</p>}{error&&!confirm&&!editing&&<p role="alert">{error}</p>}<section className="portable-list" aria-label="Список пространств">{workspaces.map(item=><div className="workspace-home-row" key={item.id}><div className="portable-workspace"><button className="portable-name" onClick={()=>onOpen(item.id)} disabled={busy}>{item.name}</button>{item.folder&&<small>{item.temporary?'Временная папка':'Папка · только чтение'}</small>}
