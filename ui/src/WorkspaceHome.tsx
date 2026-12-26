@@ -5,6 +5,8 @@ import './workspace-portability.css';
 type Workspace={id:string;name:string};
 type Transfer=Promise<{warning:string|null}|null>;
 type Props={
+ themeButton:React.ReactNode;
+ onSearchSettings:()=>void;
  legacySkipped:boolean;
  workspaces:Workspace[];
  onOpen:(id:string)=>void;
@@ -15,7 +17,7 @@ type Props={
  onImport:()=>Transfer;
  onExport:(ids:string[])=>Transfer;
 };
-export function WorkspaceHome({legacySkipped,workspaces,onOpen,onCreate,onDelete,onRename,onDuplicate,onImport,onExport}:Props){
+export function WorkspaceHome({themeButton,onSearchSettings,legacySkipped,workspaces,onOpen,onCreate,onDelete,onRename,onDuplicate,onImport,onExport}:Props){
  const [agentSettings,setAgentSettings]=useState(false);
  const [editing,setEditing]=useState<Workspace|null>(null),[editName,setEditName]=useState('');
  const [confirm,setConfirm]=useState<Workspace|null>(null),[busy,setBusy]=useState(false);
@@ -31,9 +33,17 @@ export function WorkspaceHome({legacySkipped,workspaces,onOpen,onCreate,onDelete
   finally{setBusy(false)}
  }
  async function remove(){if(!confirm||busy)return;setBusy(true);setError('');try{await onDelete(confirm.id);setConfirm(null)}catch(e){setError(e instanceof Error?e.message:'Не удалось удалить пространство.')}finally{setBusy(false)}}
- return <main className="workspace-home"><header className="portable-header"><h1>Ваши пространства</h1><div className="portable-header-actions"><button type="button" className="portable-header-icon" disabled={busy} title="Импортировать пространство" aria-label="Импортировать пространство" onClick={()=>{setError('');void transfer()}}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3"/></svg></button>
+ return <main className="workspace-home"><header className="portable-header"><h1>Ваши пространства</h1><div className="portable-header-actions"><div className="home-tools"><button type="button" className="portable-header-icon" disabled={busy} title="Импортировать пространство" aria-label="Импортировать пространство" onClick={()=>{setError('');void transfer()}}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3"/></svg></button>
 <button type="button" className="portable-header-icon" disabled={busy||!workspaces.length} title="Сохранить копии всех доступных пространств" aria-label="Сохранить копии всех пространств" onClick={()=>{setError('');void transfer(workspaces.map(w=>w.id))}}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 16V4m-4 4 4-4 4 4M4 17v3h16v-3"/></svg></button>
 <button type="button" className="portable-header-icon" title="Настройки агентов" aria-label="Настройки агентов" onClick={()=>setAgentSettings(true)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="7" width="16" height="12" rx="4"/><path d="M12 3v4M9 13h.01M15 13h.01M9 16h6M2 12v3M22 12v3"/></svg></button>
+<button type="button" className="portable-header-icon" title="Настройки поиска" aria-label="Настройки поиска" aria-haspopup="dialog" onClick={onSearchSettings}>
+ <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+  <path d="M10 2h4l.6 2.5 2.6 1.5 2.5-.7 2 3.4-1.9 1.8v3l1.9 1.8-2 3.4-2.5-.7-2.6 1.5L14 22h-4l-.6-2.5L6.8 18l-2.5.7-2-3.4 1.9-1.8v-3L2.3 8.7l2-3.4 2.5.7 2.6-1.5Z"/>
+  <circle cx="12" cy="12" r="3.5"/>
+ </svg>
+</button>
+{themeButton}
+</div>
 <button className="primary" onClick={onCreate} disabled={busy}>＋ Создать пространство</button>
 </div></header>
  {legacySkipped&&<p role="alert" className="recovery-warning">Некоторые пространства недоступны в этой версии. Откройте их в Atlas 0.0.47. Исходные данные сохранены.</p>}{notice&&<p role="status">{notice}</p>}{warning&&<p role="alert" className="portable-error">{warning}</p>}{error&&!confirm&&!editing&&<p role="alert">{error}</p>}<section className="portable-list" aria-label="Список пространств">{workspaces.map(item=><div className="workspace-home-row" key={item.id}><div className="portable-workspace"><button className="portable-name" onClick={()=>onOpen(item.id)} disabled={busy}>{item.name}</button>
