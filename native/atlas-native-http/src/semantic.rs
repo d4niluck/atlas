@@ -89,17 +89,29 @@ impl SemanticService {
  // Use the same slot as indexing. If a real request got there first,
  // it is already warming up the encoder and needs no competing process.
  pub fn prepare_ane(&self) {
+    // Publish the service only after the worker claims the slot, so a newly
+    // spawned encoder cannot appear ready before the first prediction.
+    let (claimed,started)=mpsc::channel();
     let weak=Arc::downgrade(&self.model);
     std::thread::spawn(move || {
         let Some(model)=weak.upgrade() else{return};
         let Ok(mut slot)=model.try_lock() else{return};
-        if !slot.enabled || slot.device!="ane" || slot.images || slot.encoder.is_some(){return}
-        let Ok(encoder)=Encoder::start_device(&slot.exe,&slot.path,"ane") else{return};
+        let _=claimed.send(());
+        if !slot.enabled || slot.device!="ane" || slot.images {return}
+        let encoder=match slot.encoder.take() {
+            Some(encoder)=>encoder,
+            None=>match Encoder::start_ane_search(&slot.exe,&slot.path) {
+                Ok(encoder)=>encoder,
+                Err(_)=>return,
+            },
+        };
         if encoder.encode("Atlas",true).is_ok(){
             slot.encoder=Some(encoder);
             slot.last_used=std::time::Instant::now();
         }
     });
+    // Early returns drop the sender. Never wait here for model I/O.
+    let _=started.recv();
  }
  pub fn cache_identity(&self)->String {format!("{}:{}",self.cache_instance,self.model_epoch.load(Ordering::Acquire))}
  pub fn reconfigure(&self,device:&str,enabled:bool)->Result<(),String>{self.reconfigure_model(None,device,enabled)}
@@ -130,7 +142,20 @@ impl SemanticService {
   Self::start_slot(exe,model_path,hook.take(),device,false)
  }
  fn start_slot(exe:&str,model_path:&str,mut hook:Option<(mpsc::Sender<()>,mpsc::Receiver<()>)>,device:&str,lazy:bool)->Result<Self,String>{
-  let (initial_identity,initial_alternate)=Encoder::model_identities(model_path,device)?;let identity=Arc::new(std::sync::RwLock::new((initial_identity,initial_alternate)));let worker_identity=Arc::clone(&identity);let encoder=if lazy {None}else{Some(Encoder::start_device(exe,model_path,device)?)};let model=Arc::new(Mutex::new(ModelSlot{images:false,enabled:true,encoder,exe:exe.to_owned(),path:model_path.to_owned(),device:device.to_owned(),last_used:std::time::Instant::now()}));
+  let encoder=if lazy {
+      None
+  } else if device=="ane" {
+      Some(Encoder::start_ane_search(exe,model_path)?)
+  } else {
+      Some(Encoder::start_device(exe,model_path,device)?)
+  };
+  let identities=match &encoder {
+      Some(e)=>(e.identity().to_owned(),e.alternate_identity().to_owned()),
+      None=>Encoder::model_identities(model_path,device)?,
+  };
+  let identity=Arc::new(std::sync::RwLock::new(identities));
+  let worker_identity=Arc::clone(&identity);
+  let model=Arc::new(Mutex::new(ModelSlot{images:false,enabled:true,encoder,exe:exe.to_owned(),path:model_path.to_owned(),device:device.to_owned(),last_used:std::time::Instant::now()}));
   let states:Arc<Mutex<HashMap<PathBuf,State>>>=Arc::new(Mutex::new(HashMap::new()));
   let (sender,receiver)=mpsc::channel::<PathBuf>();
   let counter=Arc::new(AtomicU64::new(0));let worker_counter=Arc::clone(&counter);let worker_sender=sender.clone();

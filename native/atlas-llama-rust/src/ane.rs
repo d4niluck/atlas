@@ -21,7 +21,7 @@ pub fn available(exe:&str)->bool {
          .and_then(|o|String::from_utf8(o.stdout).ok()).and_then(|s|s.split('.').next()?.parse::<u32>().ok()).is_some_and(|v|v>=15))
 }
 
-pub fn start(exe:&str,model:&str)->Result<(Child,Channel),String>{
+pub fn start(exe:&str,model:&str,warm_search:bool)->Result<(Child,Channel),String>{
     if !available(exe){return Err(UNAVAILABLE.into())}
     let dir=Path::new(exe).parent().ok_or(UNAVAILABLE)?;
     let (parent,worker)=UnixStream::pair().map_err(|e|e.to_string())?;
@@ -31,7 +31,9 @@ pub fn start(exe:&str,model:&str)->Result<(Child,Channel),String>{
     let input=OwnedFd::from(worker.try_clone().map_err(|e|e.to_string())?);
     let mut command=Command::new(dir.join("atlas-ane"));
     clear_model_environment(&mut command);
-    let child=command.arg(dir).arg(model).stdin(input).stdout(OwnedFd::from(worker))
+    command.arg(dir).arg(model);
+    if warm_search {command.arg("--warm-search");}
+    let child=command.stdin(input).stdout(OwnedFd::from(worker))
       .stderr(Stdio::null()).spawn().map_err(|_|UNAVAILABLE.to_owned())?;
     Ok((child,Channel(Mutex::new(Some(parent)))))
 }

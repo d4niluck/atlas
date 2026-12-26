@@ -205,16 +205,19 @@ impl Encoder {
     let alternate=if device=="metal" {"cpu"} else {"metal"};Ok((derive(device),derive(alternate)))
  }
  pub fn model_identity(model:&str,device:&str)->Result<String,String>{Ok(Self::model_identities(model,device)?.0)}
- pub fn start_device(exe:&str,model:&str,device:&str)->Result<Self,String>{Self::start_with_mmproj(exe,model,device,None)}
- pub fn start_device_with_images(exe:&str,model:&str,device:&str,mmproj:&str)->Result<Self,String>{Self::start_with_mmproj(exe,model,device,Some(mmproj))}
- fn start_with_mmproj(exe:&str,model:&str,device:&str,mmproj:Option<&str>)->Result<Self,String>{
+ pub fn start_device(exe:&str,model:&str,device:&str)->Result<Self,String>{Self::start_with_mmproj(exe,model,device,None,false)}
+ pub fn start_ane_search(exe:&str,model:&str)->Result<Self,String>{
+    Self::start_with_mmproj(exe,model,"ane",None,true)
+ }
+ pub fn start_device_with_images(exe:&str,model:&str,device:&str,mmproj:&str)->Result<Self,String>{Self::start_with_mmproj(exe,model,device,Some(mmproj),false)}
+ fn start_with_mmproj(exe:&str,model:&str,device:&str,mmproj:Option<&str>,warm_search:bool)->Result<Self,String>{
     let (mut identity,mut alternate_identity)=Self::model_identities(model,device)?;if mmproj.is_some(){identity.push_str(":vision-q8-v1");alternate_identity.push_str(":vision-q8-v1");}let mut buf=[0u8;65536];
     let mut binary_hash=Sha256::new();let mut bin=std::fs::File::open(exe).map_err(|e|e.to_string())?;loop {remaining_search_time()?;let n=bin.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break}binary_hash.update(&buf[..n]);}let diagnostic=format!("{:x}",binary_hash.finalize());
     let key=KeyFile::new()?;
     let address=key.dir.join("model.sock");
     if device=="ane" {
         if mmproj.is_some(){return Err("ANE поддерживает только текст".into())}
-        let (child,channel)=ane::start(exe,model)?;
+        let (child,channel)=ane::start(exe,model,warm_search)?;
         return Ok(Self{ane:Some(channel),child,address,identity,alternate_identity,diagnostic,key,images:false})
     }
     let mut command=Command::new(exe);clear_model_environment(&mut command);if let Some(path)=mmproj{command.args(["--mmproj",path]);}

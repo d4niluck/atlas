@@ -2,14 +2,30 @@ import Foundation
 import CoreML
 
 enum Failure: Error {case vocab, length, table, output, invalidNorm}
-guard CommandLine.arguments.count == 3 else {exit(2)}
+let warmSearch = CommandLine.arguments.count == 4 && CommandLine.arguments[3] == "--warm-search"
+guard CommandLine.arguments.count == 3 || warmSearch else {exit(2)}
 let root=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
 let path=CommandLine.arguments[2]
+// Only the explicit startup warm-up knows the first graph in advance.
+// Tokenizer initialization is independent of Core ML and finishes before encode.
+final class VocabularyLoad {
+    private let ready = DispatchSemaphore(value: 0)
+    private var loaded = false
+    init(_ file: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.loaded = init_vocab(file) == 1
+            self.ready.signal()
+        }
+    }
+    func wait() -> Bool {
+        ready.wait()
+        return loaded
+    }
+}
 let offset=Int(table_offset(path))
 let table=try Data(contentsOf:URL(fileURLWithPath:path),options:.alwaysMapped)
 guard offset>=0,offset<=table.count-262144*1024 else {throw Failure.table}
-guard init_vocab(path)==1 else {throw Failure.vocab}
-defer {release_vocab()}
+
 // Only the inference thread accesses Core ML models. Keep all five shapes
 // resident once used, so an interactive query never evicts a document graph.
 var models = [Int: MLModel]()
@@ -22,6 +38,16 @@ func model(_ n: Int) throws -> MLModel {
     models[n] = m
     return m
 }
+
+if warmSearch {
+    let vocabulary = VocabularyLoad(path)
+    // The normal request path retries and reports any Core ML load failure.
+    _ = try? model(32)
+    guard vocabulary.wait() else { throw Failure.vocab }
+} else {
+    guard init_vocab(path)==1 else {throw Failure.vocab}
+}
+defer {release_vocab()}
 
 struct Input {
     let n: Int

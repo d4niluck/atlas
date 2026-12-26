@@ -7,6 +7,6 @@ test-hook=[]
 [dependencies]
 serde_json = "1"
 base64 = "0.21"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["asm"] }
 
 libc = "0.2"

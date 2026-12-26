@@ -853,7 +853,18 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
   std::thread::spawn(move || {
    let (requested_embedding,requested_llm)=startup_device;
    let mut embedding_device=requested_embedding.clone();let mut llm_device=requested_llm.clone();
-   let mut embedding=embedding_path.as_ref().map(|p|semantic::SemanticService::start_lazy(&exe,p,&embedding_device));
+   // ANE is warmed immediately. Use its already verified identity instead of
+   // reading the entire BF16 file twice. Other devices remain lazy.
+   let mut embedding=embedding_path.as_ref().map(|p| {
+       if embedding_device=="ane" {
+           semantic::SemanticService::start_device(&exe,p,&embedding_device)
+               // A temporary worker launch failure must not disable later retries
+               // or device changes. The lazy path still validates the weights.
+               .or_else(|_|semantic::SemanticService::start_lazy(&exe,p,&embedding_device))
+       } else {
+           semantic::SemanticService::start_lazy(&exe,p,&embedding_device)
+       }
+   });
    let mut embedding_message=String::new();
    if embedding_device=="metal" && embedding.as_ref().is_some_and(|r|r.is_err()) {embedding_device="cpu".into();embedding_message="GPU Apple недоступен для поиска, используется CPU".into();embedding=embedding_path.as_ref().map(|p|semantic::SemanticService::start_lazy(&exe,p,&embedding_device));}
    let mut generator:Option<Result<rag_model::RagModel,String>>=if use_rag && startup.is_file(){Some(Ok(rag_model::RagModel::lazy_with_ngram(exe.clone(),startup.to_string_lossy().into_owned(),llm_device.clone(),search_config["ngram_enabled"]==true)))}else{None};
