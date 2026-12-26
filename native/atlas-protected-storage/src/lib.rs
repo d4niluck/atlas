@@ -361,10 +361,8 @@ fn open_source_relative(root:&std::fs::File,relative:&str)->Result<std::fs::File
 }
 #[cfg(target_os="macos")]
 fn open_source_sqlite(file:&std::fs::File)->Result<Connection,String>{use std::os::fd::AsRawFd;let uri=format!("file:/dev/fd/{}?immutable=1",file.as_raw_fd());Connection::open_with_flags(uri,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY|rusqlite::OpenFlags::SQLITE_OPEN_URI).map_err(|e|e.to_string())}
-#[cfg(target_os="linux")]
-fn open_source_sqlite(file:&std::fs::File)->Result<Connection,String>{use std::os::fd::AsRawFd;let uri=format!("file:/proc/self/fd/{}?immutable=1",file.as_raw_fd());Connection::open_with_flags(uri,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY|rusqlite::OpenFlags::SQLITE_OPEN_URI).map_err(|e|e.to_string())}
-#[cfg(not(any(target_os="macos",target_os="linux")))]
-fn open_source_sqlite(_file:&std::fs::File)->Result<Connection,String>{Err("Защищённый перенос на этой системе ещё не поддерживается".into())}
+
+
 fn lock_source(root:&std::fs::File,name:&std::ffi::CStr)->Result<std::fs::File,String>{use std::os::fd::{AsRawFd,FromRawFd};let fd=unsafe{libc::openat(root.as_raw_fd(),name.as_ptr(),libc::O_RDWR|libc::O_CREAT|libc::O_NOFOLLOW|libc::O_CLOEXEC,0o600)};if fd<0{return Err("Не удалось заблокировать исходное пространство".into())}let file=unsafe{std::fs::File::from_raw_fd(fd)};if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Err("Недопустимая блокировка пространства".into())}if unsafe{libc::flock(file.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Исходное пространство занято".into())}Ok(file)}
 fn check_sidecars(root:&std::fs::File)->Result<(),String>{use std::os::fd::AsRawFd;for name in [c"atlas.sqlite3-wal",c"atlas.sqlite3-journal"]{let mut st=std::mem::MaybeUninit::<libc::stat>::uninit();if unsafe{libc::fstatat(root.as_raw_fd(),name.as_ptr(),st.as_mut_ptr(),libc::AT_SYMLINK_NOFOLLOW)}==0 {let st=unsafe{st.assume_init()};if st.st_mode & libc::S_IFMT != libc::S_IFREG || st.st_size>0{return Err("Сначала закройте исходное пространство".into())}}else if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ENOENT){return Err("Не удалось проверить исходное пространство".into())}}Ok(())}
 #[cfg(unix)] fn source_stamp(m:&std::fs::Metadata)->(u64,u64,u64,i64,i64,i64,i64){use std::os::unix::fs::MetadataExt;(m.dev(),m.ino(),m.len(),m.mtime(),m.mtime_nsec(),m.ctime(),m.ctime_nsec())}
@@ -513,7 +511,7 @@ impl Vault {
   let path=format!("/dev/fd/{}",file.as_raw_fd());let db=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();db.pragma_update(None,"key","fake-password").unwrap();db.pragma_update(None,"journal_mode","MEMORY").unwrap();db.execute_batch("CREATE TABLE secret(value); INSERT INTO secret VALUES('plaintext-control-1843')").unwrap();drop(db);file.sync_all().unwrap();
   let raw=std::fs::read(root.join("moved/stage.db")).unwrap();assert!(!raw.windows(22).any(|w|w==b"plaintext-control-1843"));assert!(!original.join("stage.db").exists());drop(file);std::fs::remove_dir_all(root).unwrap();
  }
- #[cfg(any(target_os="macos",target_os="linux"))] #[test] fn sqlite_reads_the_pinned_database_after_replacement() {
+  #[test] fn sqlite_reads_the_pinned_database_after_replacement() {
   let root=std::env::temp_dir().join(format!("atlas-sqlite-fd-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&root).unwrap();
   let path=root.join("atlas.sqlite3");let db=Connection::open(&path).unwrap();db.execute_batch("CREATE TABLE data(value); INSERT INTO data VALUES(42)").unwrap();drop(db);
   let dir=open_source_root(&root).unwrap();let file=open_source_relative(&dir,"atlas.sqlite3").unwrap();std::fs::rename(&path,root.join("old.sqlite3")).unwrap();let other=Connection::open(&path).unwrap();other.execute_batch("CREATE TABLE data(value); INSERT INTO data VALUES(9)").unwrap();drop(other);

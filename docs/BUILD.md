@@ -51,9 +51,7 @@ DYLD_LIBRARY_PATH="$PWD/native/atlas-faiss-rust/vendor/lib" cargo test --manifes
 
 Пакет подписан локальной подписью ad hoc. Это не подпись Apple Developer и не нотариализация: открытие на другом Mac может потребовать дополнительных действий. Сборка на чистом Mac и на Intel Mac не проверена.
 
-## Linux и Windows
 
-Для Ubuntu x86-64 подготовлен [прототип сборки через Docker](../scripts/linux-release/README.md); область проверок и ограничения указаны в его инструкции. Готовой версии Windows пока нет: требуется перенос платформенно-зависимых компонентов и проверка на Windows.
 
 ## Дополнительная сборка с Apple Neural Engine
 

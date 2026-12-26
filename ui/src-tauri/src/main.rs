@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod agent_cli_install;
 mod vision_model_download;
 mod voice_temp;
@@ -17,7 +17,7 @@ mod voice;
  #[tauri::command] pub fn take_atlas_exit_request()->Result<(),String>{Err("Доступно только на macOS".into())}
  #[tauri::command] pub fn finish_atlas_exit()->Result<(),String>{Err("Доступно только на macOS".into())}
 }
-#[cfg(target_os="linux")] mod memory_linux;
+
 
 
 
@@ -67,17 +67,7 @@ fn download_nemotron_model(app: tauri::AppHandle) -> Result<(), String> { let _g
 #[tauri::command]
 fn nemotron_model_download_status(app: tauri::AppHandle) -> Result<String, String> { Ok(nemotron_model_download::status(model_data_dir(&app)?)) }
 
-#[cfg(target_os="linux")]
-async fn linux_select_directory()->Result<Option<String>,String>{
- tauri::async_runtime::spawn_blocking(||{
-  let output=std::process::Command::new("/usr/bin/zenity").args(["--file-selection","--directory","--title=Выберите папку"]).output().map_err(|_|"Не удалось открыть выбор папки. Проверьте установку zenity.")?;
-  match output.status.code(){
-   Some(0)=>{let text=String::from_utf8(output.stdout).map_err(|_|"Не удалось прочитать путь к папке.")?;let path=text.strip_suffix('\n').unwrap_or(&text);if path.is_empty(){return Err("Не удалось прочитать путь к папке.".into())}Ok(Some(path.to_owned()))},
-   Some(1)=>Ok(None),
-   _=>Err("Не удалось открыть выбор папки.".into()),
-  }
- }).await.map_err(|_|"Не удалось открыть выбор папки.".to_owned())?
-}
+
 
 struct TransferBackend { port:u16, token:String }
 #[tauri::command]
@@ -101,10 +91,9 @@ async fn select_workspace_directory(app:tauri::AppHandle,operation:String)->Resu
         }).map_err(|_| "Не удалось открыть выбор папки.")?;
         tauri::async_runtime::spawn_blocking(move || receiver.recv().ok().flatten()).await.map_err(|_| "Не удалось открыть выбор папки.")?
     };
-    #[cfg(target_os="linux")]
-    let path=linux_select_directory().await?;
+
     tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(any(target_os="macos",target_os="linux"))]
+
         {
             use std::io::{Read,Write};
             let Some(path)=path else {return Ok(None)};
@@ -121,8 +110,7 @@ async fn select_workspace_directory(app:tauri::AppHandle,operation:String)->Resu
             let capability=value.get("capability").and_then(|v|v.as_str()).filter(|v|!v.is_empty()).ok_or("Не удалось подтвердить выбор папки.")?;
             Ok(Some(capability.to_owned()))
         }
-        #[cfg(not(any(target_os="macos",target_os="linux")))]
-        {let _=(port,token,operation);Err("Выбор папки на этой системе пока не поддерживается.".into())}
+
     }).await.map_err(|_|"Не удалось открыть выбор папки.".to_owned())?
 }
 
@@ -132,12 +120,10 @@ async fn save_workspace_file(app:tauri::AppHandle,workspace:String,id:String,tit
  let auth=app.try_state::<TransferBackend>().ok_or("Сохранение недоступно.")?;let port=auth.port;let token=auth.token.clone();
  #[cfg(target_os="macos")]
  let path={let(sender,receiver)=std::sync::mpsc::channel();app.run_on_main_thread(move||{let Some(mtm)=objc2::MainThreadMarker::new() else{let _=sender.send(None);return};let panel=objc2_app_kit::NSOpenPanel::openPanel(mtm);panel.setCanChooseFiles(false);panel.setCanChooseDirectories(true);panel.setAllowsMultipleSelection(false);panel.setCanCreateDirectories(true);let selected=if panel.runModal()==1{panel.URL().and_then(|url|url.path()).map(|path|path.to_string())}else{None};let _=sender.send(selected);}).map_err(|_|"Не удалось открыть окно сохранения")?;tauri::async_runtime::spawn_blocking(move||receiver.recv().ok().flatten()).await.map_err(|_|"Не удалось открыть окно сохранения")?};
- #[cfg(target_os="linux")]
- let path=linux_select_directory().await?;
- #[cfg(any(target_os="macos",target_os="linux"))]
+
+
  {let Some(path)=path else{return Ok(false)};let name=std::path::Path::new(&title);if name.file_name().and_then(|n|n.to_str())!=Some(title.as_str())||title=="."||title==".."{return Err("Некорректное имя файла".into())}let path=std::path::Path::new(&path).join(name);tauri::async_runtime::spawn_blocking(move||save_file::download(port,&token,&workspace,&id,&path)).await.map_err(|_|"Не удалось сохранить файл")??;Ok(true)}
- #[cfg(not(any(target_os="macos",target_os="linux")))]
- {let _=(app,port,token,workspace,id,title);Err("Сохранение на этой системе пока не поддерживается".into())}
+
 }
 
 #[tauri::command]
@@ -145,16 +131,14 @@ async fn save_board_recovery_copy(app:tauri::AppHandle,content:String)->Result<O
  if content.len()>20_000_000 || !serde_json::from_str::<serde_json::Value>(&content).is_ok_and(|v|v.is_object()){return Err("Некорректная копия доски".into())}
  #[cfg(target_os="macos")]
  let path={let(sender,receiver)=std::sync::mpsc::channel();app.run_on_main_thread(move||{let Some(mtm)=objc2::MainThreadMarker::new() else{let _=sender.send(None);return};let panel=objc2_app_kit::NSOpenPanel::openPanel(mtm);panel.setCanChooseFiles(false);panel.setCanChooseDirectories(true);panel.setAllowsMultipleSelection(false);panel.setCanCreateDirectories(true);let selected=if panel.runModal()==1{panel.URL().and_then(|url|url.path()).map(|path|path.to_string())}else{None};let _=sender.send(selected);}).map_err(|_|"Не удалось открыть окно сохранения")?;tauri::async_runtime::spawn_blocking(move||receiver.recv().ok().flatten()).await.map_err(|_|"Не удалось открыть окно сохранения")?};
- #[cfg(target_os="linux")]
- let path=linux_select_directory().await?;
- #[cfg(any(target_os="macos",target_os="linux"))]
+
+
  {let Some(path)=path else{return Ok(None)};tauri::async_runtime::spawn_blocking(move||{
   use std::{io::Write,os::unix::fs::OpenOptionsExt};
   let dir=std::path::Path::new(&path);if !dir.is_absolute(){return Err("Некорректная папка".into())}
   for n in 1..=1000 {let path=dir.join(format!("atlas-board-recovery-{n}.json"));match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path){Ok(mut f)=>{if let Err(e)=f.write_all(content.as_bytes()).and_then(|_|f.sync_all()){drop(f);return Err(format!("Не удалось сохранить копию: {e}. Неполный файл: {}",path.display()))}return Ok(Some(path.to_string_lossy().into_owned()))},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(format!("Не удалось сохранить копию: {e}"))}}Err("В папке слишком много файлов копий".into())
  }).await.map_err(|_|"Не удалось сохранить копию".to_owned())?}
- #[cfg(not(any(target_os="macos",target_os="linux")))]
- {let _=(app,content);Err("Сохранение на этой системе пока не поддерживается".into())}
+
 }
 
 fn allowed_external_url(url: &str) -> bool {
@@ -170,11 +154,9 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     let program = "open";
-    #[cfg(target_os = "linux")]
-    let program = "xdg-open";
-    #[cfg(target_os = "windows")]
-    return Err("Открытие ссылок на Windows пока не поддерживается".into());
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+
+
+
     std::process::Command::new(program).arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -335,27 +317,7 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(3));
             });
         }
-        #[cfg(target_os="linux")]
-        {
-            use tauri::menu::{CheckMenuItem,Menu,MenuItem,Submenu};
-            use std::sync::{Arc,atomic::AtomicBool};
-            let setting=data.join("show-memory");
-            let enabled=Arc::new(AtomicBool::new(setting.is_file()));
-            let toggle=CheckMenuItem::with_id(app,"atlas-memory","Показывать потребление памяти",true,enabled.load(Ordering::Relaxed),None::<&str>)?;
-            let label=MenuItem::with_id(app,"atlas-memory-value","Память: выключено",false,None::<&str>)?;
-            let detail=MenuItem::with_id(app,"atlas-memory-detail","Сумма процессов; общая память может учитываться повторно",false,None::<&str>)?;
-            let submenu=Submenu::with_items(app,"Atlas",true,&[&toggle,&label,&detail])?;
-            app.set_menu(Menu::with_items(app,&[&submenu])?)?;
-            let active=enabled.clone();let toggle_event=toggle.clone();let data_for_memory=data.clone();
-            app.on_menu_event(move |_app,event| {if event.id().as_ref()=="atlas-memory" {let next=!active.load(Ordering::Relaxed);let result=if next {std::fs::create_dir_all(&data_for_memory).and_then(|_|std::fs::write(&setting,b"1"))} else {match std::fs::remove_file(&setting){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),r=>r}};if result.is_ok(){active.store(next,Ordering::Relaxed);}let _=toggle_event.set_checked(active.load(Ordering::Relaxed));}});
-            std::thread::spawn(move || loop {
-                if enabled.load(Ordering::Relaxed) {
-                    let value=std::process::Command::new("/bin/ps").args(["-axo","pid=,ppid=,rss="]).stdout(std::process::Stdio::piped()).spawn().ok().and_then(|child|{let pid=child.id();child.wait_with_output().ok().filter(|o|o.status.success()).and_then(|o|String::from_utf8(o.stdout).ok()).and_then(|text|memory_linux::process_tree_rss_kib(&text,std::process::id(),pid))});
-                    if enabled.load(Ordering::Relaxed) {let _=label.set_text(value.map(|kb|format!("Память Atlas и моделей: ≈ {:.0} МиБ",kb as f64/1024.)).unwrap_or_else(||"Память: недоступна".into()));}
-                } else {let _=label.set_text("Память: выключено");}
-                std::thread::sleep(std::time::Duration::from_secs(3));
-            });
-        }
+
         let model=data.join("models/embeddinggemma-2.gguf");
         let token=secret()?;let bootstrap=secret()?;
         let mut backend_args=vec!["--root".into(),workspace.to_string_lossy().into_owned(),"--port".into(),"0".into(),"--token-stdin".into(),"--enable-agent-socket".into()];

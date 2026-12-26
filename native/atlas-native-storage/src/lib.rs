@@ -525,7 +525,7 @@ fn agent_publish_file(root:&Path,id:&str,text:&str,staged:&str,dev:i64,ino:i64)-
  let verify=|name:&CString|->R<()>{let fd=unsafe{libc::openat(dir.as_raw_fd(),name.as_ptr(),libc::O_RDONLY|libc::O_NOFOLLOW|libc::O_CLOEXEC)};if fd<0{return Err(std::io::Error::last_os_error().into())}let mut file=unsafe{fs::File::from_raw_fd(fd)};let m=file.metadata()?;if !m.is_file()||m.nlink()!=1||m.uid()!=unsafe{libc::geteuid()}||m.dev() as i64!=dev||m.ino() as i64!=ino||m.len()!=text.len() as u64{return Err("creation file conflict".into())}let mut buf=[0u8;65536];let mut offset=0;loop{let n=file.read(&mut buf)?;if n==0{break}if text.as_bytes().get(offset..offset+n)!=Some(&buf[..n]){return Err("creation file conflict".into())}offset+=n;}if offset!=text.len(){return Err("creation file conflict".into())}Ok(())};
  if verify(&dst).is_ok(){return Ok(())}verify(&src)?;
  #[cfg(target_os="macos")] let rc=unsafe{libc::renameatx_np(dir.as_raw_fd(),src.as_ptr(),dir.as_raw_fd(),dst.as_ptr(),libc::RENAME_EXCL)};
- #[cfg(target_os="linux")] let rc=unsafe{libc::renameat2(dir.as_raw_fd(),src.as_ptr(),dir.as_raw_fd(),dst.as_ptr(),libc::RENAME_NOREPLACE)};
+
  if rc<0{return Err(std::io::Error::last_os_error().into())}verify(&dst)?;dir.sync_all()?;Ok(())
 }
 
@@ -561,11 +561,11 @@ pub fn cancel_pending_agent_creation_locked(root:&Path,actor:&str,request_id:&st
   #[cfg(feature="test-hook")] if let Some(p)=std::env::var_os("ATLAS_TEST_AGENT_CANCEL_BARRIER"){let path=Path::new(&p);fs::write(path.join("ready"),b"ready")?;let started=std::time::Instant::now();while !path.join("resume").exists()&&started.elapsed()<std::time::Duration::from_secs(10){std::thread::sleep(std::time::Duration::from_millis(10));}}
   let quarantine=CString::new(recovered_name.as_str())?;if source.as_bytes()==quarantine.as_bytes(){dir.sync_all()?;record_agent_recovery(&tx,&dir,&recovered_name,actor,request_id,dev,ino)?;tx.execute_batch("CREATE TABLE IF NOT EXISTS agent_create_cancelled(actor TEXT NOT NULL,request_id TEXT NOT NULL,PRIMARY KEY(actor,request_id))")?;tx.execute("INSERT OR IGNORE INTO agent_create_cancelled VALUES(?,?)",params![actor,request_id])?;tx.execute("DELETE FROM agent_create_intents_v2 WHERE actor=? AND request_id=?",params![actor,request_id])?;tx.commit()?;return Ok(json!({"cancelled":true,"saved_as":format!("notes/{recovered_name}")}))}
   #[cfg(target_os="macos")] let moved=unsafe{libc::renameatx_np(dir.as_raw_fd(),source.as_ptr(),dir.as_raw_fd(),quarantine.as_ptr(),libc::RENAME_EXCL)};
-  #[cfg(target_os="linux")] let moved=unsafe{libc::renameat2(dir.as_raw_fd(),source.as_ptr(),dir.as_raw_fd(),quarantine.as_ptr(),libc::RENAME_NOREPLACE)};
+
   if moved!=0{return Err(std::io::Error::last_os_error().into())}#[cfg(feature="test-hook")] if let Some(p)=std::env::var_os("ATLAS_TEST_AGENT_CANCEL_AFTER_MOVE"){let path=Path::new(&p);fs::write(path.join("cancel-moved"),b"ready")?;let started=std::time::Instant::now();while !path.join("cancel-resume").exists()&&started.elapsed()<std::time::Duration::from_secs(10){std::thread::sleep(std::time::Duration::from_millis(10));}}let fd=unsafe{libc::openat(dir.as_raw_fd(),quarantine.as_ptr(),libc::O_RDONLY|libc::O_NOFOLLOW|libc::O_CLOEXEC)};let verified=if fd<0{false}else{let file=unsafe{fs::File::from_raw_fd(fd)};file.metadata().is_ok_and(|m|m.is_file()&&m.nlink()==1&&m.uid()==unsafe{libc::geteuid()}&&m.dev() as i64==dev&&m.ino() as i64==ino)};
   if !verified{
    #[cfg(target_os="macos")] let _=unsafe{libc::renameatx_np(dir.as_raw_fd(),quarantine.as_ptr(),dir.as_raw_fd(),source.as_ptr(),libc::RENAME_EXCL)};
-   #[cfg(target_os="linux")] let _=unsafe{libc::renameat2(dir.as_raw_fd(),quarantine.as_ptr(),dir.as_raw_fd(),source.as_ptr(),libc::RENAME_NOREPLACE)};
+
    dir.sync_all()?;return Err(format!("Файл изменился; данные сохранены, проверьте notes/{recovered_name}").into())
   }
  }
@@ -603,7 +603,7 @@ fn restore_agent_recovery_inner(root:&Path,actor:&str,request_id:&str,before_pub
  if !receipt_exists {db.execute_batch("CREATE TABLE IF NOT EXISTS agent_create_intents_v2(actor TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,object_id TEXT NOT NULL,staged TEXT NOT NULL,device INTEGER NOT NULL,inode INTEGER NOT NULL,PRIMARY KEY(actor,request_id))")?;let existing:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM agent_create_intents_v2 WHERE actor='owner-recovery' AND request_id=?)",[&key],|r|r.get(0))?;if !existing{let fd=unsafe{libc::openat(dir.as_raw_fd(),from.as_ptr(),libc::O_RDONLY|libc::O_NOFOLLOW|libc::O_CLOEXEC)};if fd<0{return Err(std::io::Error::last_os_error().into())}let f=unsafe{fs::File::from_raw_fd(fd)};let meta=f.metadata()?;if !meta.is_file()||meta.nlink()!=1||meta.uid()!=unsafe{libc::geteuid()}{return Err("invalid recovery file".into())}let fp=format!("{:x}",Sha256::digest(serde_json::to_vec(&["Восстановленная заметка",text])?));db.execute("INSERT INTO agent_create_intents_v2 VALUES('owner-recovery',?,?,?,?,?,?)",params![key,fp,note_id,stage_name,meta.dev() as i64,meta.ino() as i64])?;}
   agent_restore_test_barrier("intent")?;
   #[cfg(target_os="macos")] let rc=unsafe{libc::renameatx_np(dir.as_raw_fd(),from.as_ptr(),dir.as_raw_fd(),stage.as_ptr(),libc::RENAME_EXCL)};
-  #[cfg(target_os="linux")] let rc=unsafe{libc::renameat2(dir.as_raw_fd(),from.as_ptr(),dir.as_raw_fd(),stage.as_ptr(),libc::RENAME_NOREPLACE)};
+
   if rc!=0&&std::io::Error::last_os_error().kind()!=std::io::ErrorKind::NotFound{return Err(std::io::Error::last_os_error().into())}dir.sync_all()?;agent_restore_test_barrier("archived")?;
  }
  drop(db);let restored=agent_create_note_inner(root,"owner-recovery",&key,"Восстановленная заметка",text,|_|before_publish())?;if restored["id"]!=note_id{return Err("invalid restored note".into())}agent_restore_test_barrier("note-created")?;

@@ -39,7 +39,7 @@ pub fn start(path: PathBuf) -> Result<(), String> {
             if !result.map_err(|e| e.to_string())?.success() { return Err("Не удалось загрузить модель. Проверьте подключение к интернету.".into()); }
             if CANCELLED.load(std::sync::atomic::Ordering::SeqCst) { return Err("Загрузка отменена".into()); }
             #[cfg(target_os="macos")] let mut hasher = { let mut c=Command::new("/usr/bin/shasum"); c.args(["-a", "256"]); c };
-            #[cfg(target_os="linux")] let mut hasher = Command::new("/usr/bin/sha256sum");
+
             let out = hasher.arg(&tmp).output().map_err(|e| e.to_string())?;
             let digest = String::from_utf8_lossy(&out.stdout); if !out.status.success() || digest.split_whitespace().next() != Some(SHA) { return Err("Загруженный файл не прошёл проверку".into()); }
             // Hard-link publication fails rather than overwriting an existing model.

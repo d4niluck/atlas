@@ -56,7 +56,7 @@ impl Store {
   if (a.dev(),a.ino())!=(b.dev(),b.ino()){return Err("staged generation changed".into())}
   let from=CString::new(stage.as_bytes())?;let to=CString::new(name.as_bytes())?;
   #[cfg(target_os="macos")] let rc=unsafe{libc::renameatx_np(self.root.as_raw_fd(),from.as_ptr(),self.root.as_raw_fd(),to.as_ptr(),libc::RENAME_EXCL)};
-  #[cfg(target_os="linux")] let rc=unsafe{libc::renameat2(self.root.as_raw_fd(),from.as_ptr(),self.root.as_raw_fd(),to.as_ptr(),libc::RENAME_NOREPLACE)};
+
   if rc!=0{return Err(io::Error::last_os_error().into())}
   self.verify_root()?;self.verify_gen(name,expected)?;self.root.sync_all()?;Ok(())
  }
@@ -83,7 +83,7 @@ impl Store {
    let name=entry.to_str().ok_or("invalid generation")?;let source=self.open_gen(name)?;
    let from=CString::new(name.as_bytes())?;let to=CString::new(name.as_bytes())?;
    #[cfg(target_os="macos")] let rc=unsafe{libc::renameatx_np(self.root.as_raw_fd(),from.as_ptr(),dir.as_raw_fd(),to.as_ptr(),libc::RENAME_EXCL)};
-   #[cfg(target_os="linux")] let rc=unsafe{libc::renameat2(self.root.as_raw_fd(),from.as_ptr(),dir.as_raw_fd(),to.as_ptr(),libc::RENAME_NOREPLACE)};
+
    if rc!=0{return Err(io::Error::last_os_error().into())}
    let moved=crate::direct_export::openat(&dir,OsStr::new(name),libc::O_RDONLY|libc::O_DIRECTORY,0)?;
    let a=source.metadata()?;let b=moved.metadata()?;if (a.dev(),a.ino())!=(b.dev(),b.ino()){return Err("retired generation changed".into())}
@@ -134,7 +134,7 @@ impl Store {
   let temp=format!(".current-{}",uuid::Uuid::new_v4().simple());self.write(&self.root,&temp,name.as_bytes())?;
   let from=CString::new(temp.as_bytes())?;let to=CString::new("current")?;
   #[cfg(target_os="macos")] let rc=unsafe{libc::renameatx_np(self.root.as_raw_fd(),from.as_ptr(),self.root.as_raw_fd(),to.as_ptr(),libc::RENAME_EXCL)};
-  #[cfg(target_os="linux")] let rc=unsafe{libc::renameat2(self.root.as_raw_fd(),from.as_ptr(),self.root.as_raw_fd(),to.as_ptr(),libc::RENAME_NOREPLACE)};
+
   if rc!=0{let _=unlink(&self.root,OsStr::new(&temp),0);return Err(io::Error::last_os_error().into())}self.root.sync_all()?;Ok(())
  }
  pub(super) fn publish(&self,name:&str,previous:&str)->R<()> {

@@ -11,8 +11,8 @@ pub struct SearchStage { path: std::path::PathBuf, source_token:(i64,i64), gener
 /// crash an incomplete stage is discarded/rebuilt, never treated as active.
 fn connect_disposable(file:&std::fs::File,password:&str)->Result<Connection,String>{
  #[cfg(target_os="macos")] let path=format!("/dev/fd/{}",file.as_raw_fd());
- #[cfg(target_os="linux")] let path=format!("/proc/self/fd/{}",file.as_raw_fd());
- #[cfg(not(any(target_os="macos",target_os="linux")))] return Err("Неподдерживаемая система".into());
+
+
  let db=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e|e.to_string())?;db.pragma_update(None,"key",password).map_err(|e|e.to_string())?;let version:String=db.query_row("PRAGMA cipher_version",[],|r|r.get(0)).map_err(|e|e.to_string())?;if version.is_empty(){return Err("SQLCipher недоступен".into())}let mode:String=db.query_row("PRAGMA journal_mode=MEMORY",[],|r|r.get(0)).map_err(|e|e.to_string())?;if !mode.eq_ignore_ascii_case("memory"){return Err("Временный журнал недоступен".into())}db.pragma_update(None,"temp_store","MEMORY").map_err(|e|e.to_string())?;Ok(db)
 }
 impl SearchStage {

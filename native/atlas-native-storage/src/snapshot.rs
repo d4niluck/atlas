@@ -28,7 +28,7 @@ fn copy_dir_fd(dir:&fs::File,dst:&Path,logical:&Path)->R<()> {
  use std::{ffi::CStr,os::{fd::{AsRawFd,FromRawFd},unix::ffi::OsStrExt}};
  struct Dir(*mut libc::DIR);impl Drop for Dir {fn drop(&mut self){unsafe{libc::closedir(self.0);}}}
  fs::create_dir(dst)?;let duplicated=unsafe{libc::dup(dir.as_raw_fd())};if duplicated<0{return Err(std::io::Error::last_os_error().into())}let stream=unsafe{libc::fdopendir(duplicated)};if stream.is_null(){unsafe{libc::close(duplicated)};return Err(std::io::Error::last_os_error().into())}let stream=Dir(stream);
- loop {#[cfg(target_os="macos")] unsafe{*libc::__error()=0};#[cfg(target_os="linux")] unsafe{*libc::__errno_location()=0};let item=unsafe{libc::readdir(stream.0)};if item.is_null(){let error=std::io::Error::last_os_error();if error.raw_os_error().unwrap_or(0)!=0{return Err(error.into())}break}let name=unsafe{CStr::from_ptr((*item).d_name.as_ptr())};let bytes=name.to_bytes();if bytes==b"."||bytes==b".."{continue}
+ loop {#[cfg(target_os="macos")] unsafe{*libc::__error()=0};;let item=unsafe{libc::readdir(stream.0)};if item.is_null(){let error=std::io::Error::last_os_error();if error.raw_os_error().unwrap_or(0)!=0{return Err(error.into())}break}let name=unsafe{CStr::from_ptr((*item).d_name.as_ptr())};let bytes=name.to_bytes();if bytes==b"."||bytes==b".."{continue}
   snapshot_barrier(&logical.join(std::ffi::OsStr::from_bytes(bytes)));
   let child=unsafe{libc::openat(dir.as_raw_fd(),name.as_ptr(),libc::O_RDONLY|libc::O_NOFOLLOW|libc::O_NONBLOCK|libc::O_CLOEXEC)};if child<0{return Err(std::io::Error::last_os_error().into())}let child=unsafe{fs::File::from_raw_fd(child)};let metadata=child.metadata()?;let target=dst.join(std::ffi::OsStr::from_bytes(bytes));if metadata.is_dir(){copy_dir_fd(&child,&target,&logical.join(std::ffi::OsStr::from_bytes(bytes)))?}else if metadata.is_file(){copy_open_file(child,&target)?}else{return Err("unsupported file type".into())}
  }
@@ -37,8 +37,7 @@ fn copy_dir_fd(dir:&fs::File,dst:&Path,logical:&Path)->R<()> {
 fn copy_tree(src:&Path,dst:&Path)->R<()> {use std::os::unix::fs::OpenOptionsExt;let input=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(src)?;let metadata=input.metadata()?;if metadata.is_dir(){copy_dir_fd(&input,dst,Path::new(src.file_name().ok_or("invalid source")?))}else if metadata.is_file(){copy_open_file(input,dst)}else{Err("unsupported file type".into())}}
 #[cfg(target_os="macos")]
 pub fn publish_snapshot(src:&Path,dst:&Path)->std::io::Result<()> {use std::{ffi::CString,os::unix::ffi::OsStrExt};unsafe extern "C" {fn renamex_np(from:*const libc::c_char,to:*const libc::c_char,flags:libc::c_uint)->libc::c_int;}let a=CString::new(src.as_os_str().as_bytes())?;let b=CString::new(dst.as_os_str().as_bytes())?;if unsafe{renamex_np(a.as_ptr(),b.as_ptr(),4)}==0{Ok(())}else{Err(std::io::Error::last_os_error())}}
-#[cfg(target_os="linux")]
-pub fn publish_snapshot(src:&Path,dst:&Path)->std::io::Result<()> {use std::{ffi::CString,os::unix::ffi::OsStrExt};let a=CString::new(src.as_os_str().as_bytes())?;let b=CString::new(dst.as_os_str().as_bytes())?;if unsafe{libc::renameat2(libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_NOREPLACE)}==0{Ok(())}else{Err(std::io::Error::last_os_error())}}
+
 /// Create a verified, independent snapshot without replacing any existing destination.
 pub fn snapshot_workspace(source:&Path,destination:&Path)->R<()> {snapshot_workspace_named(source,destination,None)}
 pub fn snapshot_workspace_named(source:&Path,destination:&Path,workspace_name:Option<&str>)->R<()> {

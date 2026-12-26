@@ -4,7 +4,7 @@ use std::os::unix::fs::{OpenOptionsExt,MetadataExt};
 use std::os::unix::io::{AsRawFd,FromRawFd};
 use std::io::Write;
 #[cfg(target_os="macos")] unsafe fn errno_ptr()->*mut libc::c_int{libc::__error()}
-#[cfg(target_os="linux")] unsafe fn errno_ptr()->*mut libc::c_int{libc::__errno_location()}
+
 const PREFIX:&str="atlas-encrypted-upload-";
 const OWNER_MAGIC:&[u8]=b"atlas-encrypted-spool-v1";
 fn cleanup_one(base:&std::path::Path,name:&std::ffi::OsStr,expected:Option<(u64,u64)>)->io::Result<bool>{cleanup_one_inner(base,name,expected,|_,_|{})}
@@ -19,7 +19,7 @@ fn cleanup_one_inner(base:&std::path::Path,name:&std::ffi::OsStr,expected:Option
  if let Some(data_name)=data_name{let source=std::ffi::CString::new(data_name.as_bytes()).map_err(io::Error::other)?;let raw=unsafe{libc::openat(dir.as_raw_fd(),source.as_ptr(),libc::O_RDONLY|libc::O_NOFOLLOW|libc::O_CLOEXEC)};if raw<0{return Ok(false)}let pinned=unsafe{fs::File::from_raw_fd(raw)};let fm=pinned.metadata()?;if !fm.is_file()||fm.uid()!=unsafe{libc::geteuid()}||fm.nlink()!=1||(fm.dev(),fm.ino())!=identity{return Ok(false)}
   let quarantine=if data_name.as_bytes()==b"upload.bin"{let q=std::ffi::OsString::from(format!(".reap-{}",uuid::Uuid::new_v4().simple()));let qc=std::ffi::CString::new(q.as_bytes()).map_err(io::Error::other)?;
    #[cfg(target_os="macos")] let moved=unsafe{libc::renameatx_np(dir.as_raw_fd(),source.as_ptr(),dir.as_raw_fd(),qc.as_ptr(),libc::RENAME_EXCL)};
-   #[cfg(target_os="linux")] let moved=unsafe{libc::renameat2(dir.as_raw_fd(),source.as_ptr(),dir.as_raw_fd(),qc.as_ptr(),libc::RENAME_NOREPLACE)};
+
    if moved!=0{return Err(io::Error::last_os_error())}dir.sync_all()?;after_move(&base.join(name),&q);q
   }else{data_name};
   let qc=std::ffi::CString::new(quarantine.as_bytes()).map_err(io::Error::other)?;let mut st=unsafe{std::mem::zeroed::<libc::stat>()};if unsafe{libc::fstatat(dir.as_raw_fd(),qc.as_ptr(),&mut st,libc::AT_SYMLINK_NOFOLLOW)}!=0||st.st_mode&libc::S_IFMT!=libc::S_IFREG||st.st_uid!=unsafe{libc::geteuid()}||st.st_nlink!=1||(st.st_dev as u64,st.st_ino as u64)!=identity{return Ok(false)}

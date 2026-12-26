@@ -32,7 +32,7 @@ fn connect_agent_at(dir:&std::path::Path)->Result<UnixStream,String>{
  if !m.file_type().is_socket()||m.uid()!=uid||m.mode()&0o077!=0{return Err("Небезопасный сокет Atlas".into())}
  let socket=UnixStream::connect(path).map_err(|e|connection_error("connect",&e))?;
  #[cfg(target_os="macos")] {let mut peer=0;let mut group=0;if unsafe{libc::getpeereid(socket.as_raw_fd(),&mut peer,&mut group)}!=0||peer!=uid{return Err("Недоверенный сервер Atlas".into())}}
- #[cfg(target_os="linux")] {let mut peer:libc::ucred=unsafe{std::mem::zeroed()};let mut size=std::mem::size_of::<libc::ucred>() as libc::socklen_t;if unsafe{libc::getsockopt(socket.as_raw_fd(),libc::SOL_SOCKET,libc::SO_PEERCRED,&mut peer as *mut _ as *mut _,&mut size)}!=0||peer.uid!=uid{return Err("Недоверенный сервер Atlas".into())}}
+
  Ok(socket)
 }
 fn agent_error(status:u16,value:&Value)->String {
