@@ -222,7 +222,7 @@ mod staging_tests {
   let store=Store{workspace:fs::File::open(&path).unwrap(),root:fs::File::open(path.join("index")).unwrap(),name:"index".into()};
   let current=format!("gen-{}",uuid::Uuid::new_v4().simple());let old=format!("gen-{}",uuid::Uuid::new_v4().simple());
   drop(store.create_gen(&current).unwrap());drop(store.create_gen(&old).unwrap());fs::write(path.join("index/current"),current.as_bytes()).unwrap();
-  let mut child=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","workspace_worker::fd_index_store::staging_tests::interrupted_retire_after_rename_recovers_without_removing_current","--nocapture"]).env("ATLAS_TEST_RETIRE_CHILD",&path).env("ATLAS_TEST_RETIRE_RENAME_BARRIER",&path).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+  let mut child=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","local_purge::fd_index_store::staging_tests::interrupted_retire_after_rename_recovers_without_removing_current","--nocapture"]).env("ATLAS_TEST_RETIRE_CHILD",&path).env("ATLAS_TEST_RETIRE_RENAME_BARRIER",&path).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
   let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);while !path.join("ready").exists()&&std::time::Instant::now()<deadline{std::thread::sleep(std::time::Duration::from_millis(10));}
   if !path.join("ready").exists(){let _=child.kill();let _=child.wait();panic!("retire child did not reach rename barrier")}
   assert!(store.staging_guard().is_err());child.kill().unwrap();child.wait().unwrap();

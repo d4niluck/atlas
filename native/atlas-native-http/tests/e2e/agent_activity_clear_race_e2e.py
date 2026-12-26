@@ -1,6 +1,6 @@
 import json, os, pathlib, socket, subprocess, sys, tempfile, time, urllib.request
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='atlas-details-e2e-') as tmp:
+with tempfile.TemporaryDirectory(prefix='a') as tmp:
  root=pathlib.Path(tmp).resolve();sockdir=root/'sock';sockdir.mkdir(mode=0o700);barrier=root/'barrier';barrier.mkdir();(barrier/'enabled').touch()
  p=subprocess.Popen([sys.argv[1],'--root',str(root/'data'),'--port','0','--enable-agent-socket'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=dict(os.environ,ATLAS_TEST_AGENT_SOCKET_DIR=str(sockdir),ATLAS_TEST_ACTIVITY_FLUSH_BARRIER=str(barrier)))
  try:

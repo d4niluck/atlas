@@ -15,7 +15,7 @@ import urllib.request
 
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 backend, cli = map(lambda p: str(pathlib.Path(p).resolve()), sys.argv[1:3])
-with tempfile.TemporaryDirectory(prefix='atlas-note-', dir='/tmp') as tmp:
+with tempfile.TemporaryDirectory(prefix='a') as tmp:
     root = pathlib.Path(tmp)
     socket_dir = root / 'socket'
     socket_dir.mkdir(mode=0o700)
@@ -54,20 +54,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-note-', dir='/tmp') as tmp:
         key.write_text(profile['token'])
         key.chmod(0o600)
         spaces = [('local', 'default')]
-        protected = require(owner('/api/workspaces', {'name': 'protected', 'protected': True, 'password': 'test-password'}), 201)
-        spaces.append(('protected', protected['id']))
-        for encrypted in (False, True):
-            path = root / ('external-protected' if encrypted else 'external')
-            path.mkdir()
-            cap = require(owner('/api/workspaces/authorize', {'operation': 'export', 'path': str(path)}))['capability']
-            payload = {'capability': cap, 'name': path.name, 'protected': encrypted}
-            if encrypted:
-                payload['password'] = 'test-password'
-            made = require(owner('/api/workspaces/create-external', payload), 201)
-            attach = {'capability': made['capability']}
-            if encrypted:
-                attach.update(password='test-password', test_protected=True)
-            spaces.append((path.name, require(owner('/api/workspaces/attach', attach))['id']))
         permissions = {wid: {'read': True, 'add': True, 'edit': True} for _, wid in spaces}
         require(owner('/api/agents/' + profile['id'], {'name': 'test-agent', 'permissions': permissions}, 'PUT'))
 

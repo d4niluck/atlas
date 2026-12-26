@@ -1,6 +1,6 @@
 import json,os,pathlib,socket,subprocess,sys,tempfile,time,threading,urllib.request,urllib.error
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='atlas-edit-agent-') as t:
+with tempfile.TemporaryDirectory(prefix='a') as t:
  root=pathlib.Path(t).resolve(); sockdir=root/'socket';sockdir.mkdir(mode=0o700)
  models=root/'models';models.mkdir();(models/'embeddinggemma-2-q8.gguf').write_bytes(b'fake-model');(models/'settings.json').write_text(json.dumps({'embedding_variant':'q8','embedding':'cpu','llm':'cpu','semantic_enabled':True,'rag_enabled':False,'lexical_enabled':True,'image_enabled':False,'agentic':False,'idle_enabled':True,'idle_minutes':15,'model':'e2b'}));mock=pathlib.Path(__file__).with_name('mock-portable-embedding-server.py').resolve()
  barrier=root/'barrier';barrier.mkdir();(barrier/'resume').touch()

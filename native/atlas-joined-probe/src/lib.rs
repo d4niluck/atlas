@@ -1,8 +1,5 @@
 mod chunk_cursor;
-pub mod semantic_segments;
-pub mod protected_overlay;
 mod chunk;
-pub fn worker_chunks(text:&str)->Vec<serde_json::Value>{chunk::chunks(text,1000)}
 use atlas_faiss_probe::Index;
 use atlas_llama_probe::Encoder;
 pub const INDEX_ABORT_PREFIX:&str = "atlas-index-abort: ";
@@ -210,10 +207,7 @@ pub mod overlay_gen;
  impl IndexEncoder for BadImage {
  fn identity(&self)->&str{"fake"} fn alternate_identity(&self)->&str{"fake"} fn diagnostic(&self)->&str{"test"} fn matches_identity(&self,v:&str)->bool{v=="fake"} fn supports_images(&self)->bool{true} fn encode(&self,_:&str,_:bool)->Result<Vec<f32>,String>{Ok(vec![0.5;512])} fn encode_image(&self,_:&[u8],_:&str)->Result<Vec<f32>,String>{Err("bad image".into())}
  }
- #[test] fn bad_image_is_skipped_in_protected_index(){let base=Index::new().unwrap();let meta=json!({"key":"fake","records":[],"index_sha256":"base"});let mut docs=vec![("id".to_string(),"photo.png".to_string(),String::new(),String::new())].into_iter();assert!(protected_overlay::prepare(&BadImage,base,&meta,None,||Ok(docs.next()),|_|Ok(Some(vec![1,2])),&[],||true,|_,_,_|{}).is_ok());}
- #[test] fn image_queue_error_aborts_protected_index(){let base=Index::new().unwrap();let meta=json!({"key":"fake","records":[],"index_sha256":"base"});let mut docs=vec![("id".to_string(),"photo.png".to_string(),String::new(),String::new())].into_iter();let e=protected_overlay::prepare(&FailingImage,base,&meta,None,||Ok(docs.next()),|_|Ok(Some(vec![1,2])),&[],||true,|_,_,_|{}).err();assert_eq!(e.as_deref(),Some("atlas-index-abort: queue full (photo.png)"));}
 
- #[test] fn marked_image_read_failure_stops_protected_index(){let base=Index::new().unwrap();let meta=json!({"key":"fake","records":[],"index_sha256":"base"});let mut docs=vec![("id".to_string(),"photo.png".to_string(),String::new(),String::new())].into_iter();let e=protected_overlay::prepare(&BadImage,base,&meta,None,||Ok(docs.next()),|_|Err(format!("{}too large",INDEX_ABORT_PREFIX)),&[],||true,|_,_,_|{}).err().unwrap();assert!(index_abort_error(&e));}
  #[test] fn marked_image_read_failure_stops_local_index(){let dir=std::env::temp_dir().join(format!("atlas-limit-{}",std::process::id()));let _=std::fs::remove_dir_all(&dir);let e=overlay_gen::prepare(&BadImage,&[],std::iter::once(Err(format!("{}too large: photo.png",INDEX_ABORT_PREFIX))),&dir,||true,|_,_,_|{}).err().unwrap();assert!(index_abort_error(&e));assert!(e.contains("photo.png"));let _=std::fs::remove_dir_all(dir);}
  #[test] fn damaged_index_with_hidden_objects_fails_closed(){
   let dir=std::env::temp_dir().join(format!("atlas-hidden-corrupt-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));let f=Fake(AtomicUsize::new(0));let docs=[Source{id:"note",title:"note",body:"data",description:""}];let generation=prepare_sources(&f,&docs,&dir).unwrap();publish_sources(&dir,&generation).unwrap();std::fs::write(dir.join(&generation).join("index.faiss"),b"corrupted").unwrap();let result=overlay_gen::prepare_fresh_with_trash(&f,&docs,std::iter::empty(),&["note".to_owned()],&dir,||true,|_,_,_|{});assert!(result.is_err(),"a corrupt index must not silently discard retained hidden vectors");std::fs::remove_dir_all(dir).unwrap();

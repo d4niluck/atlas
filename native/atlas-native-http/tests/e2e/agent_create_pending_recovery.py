@@ -1,6 +1,6 @@
 import json,os,pathlib,socket,subprocess,sys,tempfile,threading,time,urllib.request,urllib.error
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='atlas-pending-') as tmp:
+with tempfile.TemporaryDirectory(prefix='a') as tmp:
  root=pathlib.Path(tmp).resolve();sockdir=root/'socket';sockdir.mkdir(mode=0o700);barrier=root/'barrier';barrier.mkdir();dest=root/'exports';dest.mkdir();p=None
  env=dict(os.environ,ATLAS_TEST_AGENT_SOCKET_DIR=str(sockdir),ATLAS_TEST_REQUIRE_NOTE_LEASE='1',ATLAS_TEST_AGENT_CREATE_BARRIER=str(barrier),ATLAS_TEST_AGENT_CREATE_PHASE='published')
  def start():

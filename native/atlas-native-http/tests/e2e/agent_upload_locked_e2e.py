@@ -1,7 +1,7 @@
 import json,os,pathlib,socket,sqlite3,subprocess,sys,tempfile,time,urllib.request,hashlib
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 backend=sys.argv[1]
-with tempfile.TemporaryDirectory(prefix='atlas-locked-',dir='/tmp') as tmp:
+with tempfile.TemporaryDirectory(prefix='a') as tmp:
  root=pathlib.Path(tmp); sd=root/'socket'; sd.mkdir(mode=0o700)
  env=dict(os.environ,ATLAS_TEST_AGENT_SOCKET_DIR=str(sd),ATLAS_TEST_AGENT_UPLOAD='1')
  proc=subprocess.Popen([backend,'--root',str(root/'data'),'--port','0','--enable-agent-socket'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)

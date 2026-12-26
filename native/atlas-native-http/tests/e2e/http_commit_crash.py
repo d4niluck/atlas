@@ -1,6 +1,6 @@
 import concurrent.futures,json,os,pathlib,signal,subprocess,sys,tempfile,time,urllib.request,urllib.error
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-for mode in ('local','protected','external','protected-external'):
+for mode in ('local',):
  with tempfile.TemporaryDirectory(prefix='atlas-commit-crash-') as tmp:
   root=pathlib.Path(tmp);barrier=root/'barrier';barrier.mkdir();proc=None
   def start(use_barrier):
@@ -19,12 +19,6 @@ for mode in ('local','protected','external','protected-external'):
    proc.wait(timeout=10)
   try:
    start(True);wid='default'
-   if mode=='protected':
-    status,w=req('/api/workspaces',{'name':'Protected','protected':True,'password':'test-password'});assert status==201,(mode,status,w);wid=w['id']
-   if 'external' in mode:
-    disk=root/'disk';disk.mkdir();status,c=req('/api/workspaces/authorize',{'operation':'export','path':str(disk)});assert status==200
-    protected=mode=='protected-external';status,w=req('/api/workspaces/create-external',{'capability':c['capability'],'name':'External','protected':protected,'password':'test-password'});assert status==201,(mode,status,w)
-    status,w=req('/api/workspaces/attach',{'capability':w['capability'],'password':'test-password','test_protected':protected});assert status==200,(mode,status,w);wid=w['id']
    prefix='/api/w/'+wid;status,n=req(prefix+'/notes',{'title':'Title','text':'Old'});assert status==201,(mode,status,n);note=prefix+'/notes/'+n['id'];status,l=req(note+'/edit-lease',{'action':'acquire'});assert status==200,(mode,status,l)
    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
     future=pool.submit(req,note+'/edit-commit',{'lease':l['lease'],'title':'Recovered','text':'Durable crash draft'})
@@ -34,9 +28,6 @@ for mode in ('local','protected','external','protected-external'):
     try:future.result(timeout=5)
     except Exception:pass
    start(False)
-   if mode=='protected':status,r=req('/api/workspaces/'+wid+'/unlock',{'password':'test-password'});assert status==200,(mode,status,r)
-   if 'external' in mode:
-    status,c=req('/api/workspaces/remembered-attach',{'id':wid});assert status==200,(mode,status,c);status,r=req('/api/workspaces/attach',{'id':wid,'capability':c['capability'],'password':'test-password','test_protected':mode=='protected-external'});assert status==200,(mode,status,r)
    status,r=req(prefix+'/note-drafts/recover',{});assert status==200,(mode,status,r);status,r=req(note);assert status==200 and r['text']=='Durable crash draft',(mode,status,r)
   finally:
    if proc and proc.poll() is None:kill()

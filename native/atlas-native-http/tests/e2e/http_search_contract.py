@@ -4,7 +4,7 @@ import argparse, json, os, pathlib, signal, subprocess, tempfile, time, shutil
 from urllib.request import Request,urlopen,install_opener,build_opener,ProxyHandler
 from urllib.error import HTTPError
 install_opener(build_opener(ProxyHandler({})))
-p=argparse.ArgumentParser();p.add_argument('--backend',required=True);p.add_argument('--resources',required=True);p.add_argument('--case',choices=['pdf-duplicate','history','pdf-exclusion','empty','typo','typo-common','exclude','hybrid','rag','file','image','race','hybrid-race','export','protect','model-status'],required=True);p.add_argument('--workspace',choices=['default','protected','external','protected-external'],default='default');p.add_argument('--images',action='store_true');p.add_argument('--pdf');args=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--backend',required=True);p.add_argument('--resources',required=True);p.add_argument('--case',choices=['pdf-duplicate','history','pdf-exclusion','empty','typo','typo-common','exclude','hybrid','rag','file','image','race','hybrid-race','export','model-status'],required=True);p.add_argument('--workspace',choices=['default'],default='default');p.add_argument('--images',action='store_true');p.add_argument('--pdf');args=p.parse_args()
 root=pathlib.Path(tempfile.mkdtemp(prefix='atlas-search-contract-'));models=root/'models';models.mkdir();(models/'embeddinggemma-2-q8.gguf').write_bytes(b'fake-encoder-file')
 (models/'gemma-4-e2b-it-q4.gguf').write_bytes(b'fake-llm')
 if args.images:(models/'embeddinggemma-2-mmproj-q8.gguf').write_bytes(b'fake-vision')
@@ -12,7 +12,7 @@ if args.images:(models/'embeddinggemma-2-mmproj-q8.gguf').write_bytes(b'fake-vis
 log=root/'calls.jsonl';token='isolated-search-contract';env=os.environ.copy();env.update({'NO_PROXY':'*','ATLAS_TEST_FAKE_ENCODER_LOG':str(log),'DYLD_LIBRARY_PATH':args.resources,'LD_LIBRARY_PATH':args.resources})
 if args.case=='race':env['ATLAS_RAG_TEST_BARRIER']=str(root/'barrier')
 if args.case=='hybrid-race':env['ATLAS_QUERY_TEST_BARRIER']=str(root/'barrier')
-proc=None;base='';wid='default';password='isolated-test-password'
+proc=None;base='';wid='default'
 def start():
  global proc,base
  proc=subprocess.Popen([args.backend,'--root',str(root/'data'),'--port','0','--token-stdin','--model-path',str(models/'embeddinggemma-2-q8.gguf'),'--rag-model-dir',str(models),'--llama-server',str(pathlib.Path(__file__).with_name('mock-search-model-server.py'))],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,start_new_session=True,env=env)
@@ -42,9 +42,6 @@ def ids(rows):return {x['id'] for x in rows}
 def set_excluded(id,value):return ok(200,request('/api/w/'+wid+'/objects/'+id+'/search-visibility',{'excluded':value},'PUT'))
 try:
  start()
- if args.workspace=='protected':wid=ok(201,request('/api/workspaces',{'name':'Protected','protected':True,'password':password}))['id']
- if 'external' in args.workspace:
-  disk=root/'disk';disk.mkdir();cap=ok(200,request('/api/workspaces/authorize',{'operation':'export','path':str(disk)}))['capability'];made=ok(201,request('/api/workspaces/create-external',{'capability':cap,'name':'External','protected':args.workspace=='protected-external','password':password}));wid=ok(200,request('/api/workspaces/attach',{'capability':made['capability'],**({'password':password,'test_protected':True} if args.workspace=='protected-external' else {})}))['id']
  a=ok(201,request('/api/w/'+wid+'/notes',{'title':'Документ индексирования','text':'Индексация заметок работает аккуратно. Уникальныйключ первая запись.'}));b=ok(201,request('/api/w/'+wid+'/notes',{'title':'Вторая заметка','text':'Уникальныйключ вторая запись.'}));aid=a['id'];bid=b['id']
  if args.case=='model-status':
   for name in ['gemma-4-e4b-it-q4.gguf','nemotron-3.5-bolt-e4b-q4.gguf']:(models/name).write_bytes(b'fake-llm')
@@ -86,9 +83,6 @@ try:
   data=ok(200,request('/api/w/'+wid+'/history'));assert any(row['query']=='история уникальныйключ' and row['mode']=='rag' for row in data['items']),data
   assert data['items'][0]['query']=='история уникальныйключ',data['items'][:2]
   stop();start()
-  if args.workspace=='protected':ok(200,request('/api/workspaces/'+wid+'/unlock',{'password':password}))
-  if 'external' in args.workspace:
-   source=next((root/'disk').glob('Atlas-*'));cap=ok(200,request('/api/workspaces/authorize',{'operation':'attach','path':str(source)}))['capability'];wid=ok(200,request('/api/workspaces/attach',{'capability':cap,'id':wid,**({'password':password,'test_protected':True} if args.workspace=='protected-external' else {})}))['id']
   data=ok(200,request('/api/w/'+wid+'/history'));assert data['items'][0]['query']=='история уникальныйключ',data['items'][:2]
   print('PASS history saved for lexical, semantic, hybrid and RAG, newest first and after restart')
  elif args.case=='pdf-exclusion':
@@ -166,9 +160,6 @@ try:
   assert ids(search('lexical','уникальныйключ',[]))==set(),'empty selection must not mean all'
   assert encodes()==before,'visibility changed text embeddings'
   stop();start()
-  if args.workspace=='protected':ok(200,request('/api/workspaces/'+wid+'/unlock',{'password':password}))
-  if 'external' in args.workspace:
-   source=next((root/'disk').glob('Atlas-*'));cap=ok(200,request('/api/workspaces/authorize',{'operation':'attach','path':str(source)}))['capability'];wid=ok(200,request('/api/workspaces/attach',{'capability':cap,'id':wid,**({'password':password,'test_protected':True} if args.workspace=='protected-external' else {})}))['id']
   assert aid not in ids(search('lexical','уникальныйключ')),'exclusion lost on restart'
   assert aid in ids(search('lexical','уникальныйключ',[aid]))
   assert aid in ids(search('semantic','тест',[aid]))
@@ -181,23 +172,14 @@ try:
  elif args.case=='export':
   assert aid in ids(search('semantic','тест',[aid,bid]));set_excluded(aid,True)
   destination=root/'exports';destination.mkdir()
-  if args.workspace=='protected':ok(200,request('/api/workspaces/'+wid+'/close',{}))
   cap=ok(200,request('/api/workspaces/authorize',{'operation':'export','path':str(destination)}))['capability']
-  exp=ok(200,request('/api/workspaces/export',{'capability':cap,'ids':[wid],'passwords':({wid:password} if 'protected' in args.workspace else {})}))
+  exp=ok(200,request('/api/workspaces/export',{'capability':cap,'ids':[wid]}))
   folder=pathlib.Path(exp.get('path') or destination/exp['folder']);cap=ok(200,request('/api/workspaces/authorize',{'operation':'import','path':str(folder)}))['capability'];out=ok(201,request('/api/workspaces/import',{'capability':cap}))['workspaces'];assert len(out)==1;wid=out[0]['id']
-  if 'protected' in args.workspace:ok(200,request('/api/workspaces/'+wid+'/unlock',{'password':password}))
   assert aid not in ids(search('lexical','уникальныйключ'))
   assert aid in ids(search('lexical','уникальныйключ',[aid]))
   assert aid not in ids(search('semantic','тест'))
   assert aid in ids(search('semantic','тест',[aid]))
   print('PASS export/import visibility')
- elif args.case=='protect':
-  assert args.workspace=='default';assert aid in ids(search('semantic','тест',[aid,bid]));set_excluded(aid,True)
-  ok(200,request('/api/workspaces/'+wid+'/protection',{'protected':True,'password':password},'PATCH'));ok(200,request('/api/workspaces/'+wid+'/unlock',{'password':password}))
-  assert aid not in ids(search('lexical','уникальныйключ'));assert aid in ids(search('lexical','уникальныйключ',[aid]));assert aid not in ids(search('semantic','тест'));assert aid in ids(search('semantic','тест',[aid]))
-  ok(200,request('/api/workspaces/'+wid+'/close',{}));ok(200,request('/api/workspaces/'+wid+'/protection',{'protected':False,'password':password},'PATCH'))
-  assert aid not in ids(search('lexical','уникальныйключ'));assert aid in ids(search('lexical','уникальныйключ',[aid]));assert aid not in ids(search('semantic','тест'));assert aid in ids(search('semantic','тест',[aid]))
-  print('PASS protection conversion preserves visibility')
  elif args.case=='hybrid-race':
   import threading
   assert aid in ids(search('semantic','тест',[aid,bid]))

@@ -23,8 +23,8 @@ pub(super) fn compact_with_guard<G>(cache:NativeCache, existing:&HashSet<String>
  }else{None};
  let missing:HashSet<String>=cache.base_rows.iter().chain(cache.delta_rows.iter()).map(|r|r["id"].as_str().map(str::to_owned).ok_or("invalid native record")).collect::<Result<HashSet<_>,_>>()?.into_iter().filter(|id|!existing.contains(id)).collect();
  if missing.is_empty(){store.cleanup_batched(old,old_base.as_deref(),&mut guard)?;return Ok(Some(cache))}
- let base_groups=WorkerOverlayPlan::grouped(&cache.base_rows)?;
- let delta_groups=WorkerOverlayPlan::grouped(&cache.delta_rows)?;
+ let base_groups=grouped(&cache.base_rows)?;
+ let delta_groups=grouped(&cache.delta_rows)?;
  let keys=cache.base_rows.iter().map(|r|r["id"].as_str().map(str::to_owned).ok_or("invalid native id")).collect::<Result<Vec<_>,_>>()?;
  let changed:HashSet<String>=cache.snapshot.as_ref().map(|s|s.changed_keys.iter().cloned().collect()).unwrap_or_default();
  let mut overlay=match cache.snapshot {Some(snapshot)=>FlatOverlay::from_snapshot_index(cache.base,keys,snapshot,cache.delta.ok_or("missing native delta")?)?,None=>FlatOverlay::new(cache.base,keys)?};

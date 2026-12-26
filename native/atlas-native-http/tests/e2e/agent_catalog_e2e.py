@@ -1,6 +1,6 @@
 import json,os,pathlib,socket,subprocess,sys,tempfile,time,urllib.error,urllib.request
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='cat-e2e-',dir='/tmp') as tmp:
+with tempfile.TemporaryDirectory(prefix='a') as tmp:
  root=pathlib.Path(tmp);sockdir=root/'sock';sockdir.mkdir(mode=0o700)
  env=dict(os.environ,ATLAS_TEST_AGENT_SOCKET_DIR=str(sockdir))
  proc=subprocess.Popen([sys.argv[1],'--root',str(root/'data'),'--port','0','--enable-agent-socket'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
@@ -26,14 +26,7 @@ with tempfile.TemporaryDirectory(prefix='cat-e2e-',dir='/tmp') as tmp:
    if (sockdir/'agent.sock').exists():break
    time.sleep(.05)
   profile=must(owner('/api/agents',{'name':'catalog-tester'}),201);key=profile['token'];aid=profile['id'];perms={}
-  extdir=root/'external';extdir.mkdir();spaces=[('local','default')]
-  p=must(owner('/api/workspaces',{'name':'protected','protected':True,'password':'test-password'}),201);spaces.append(('protected',p['id']))
-  for encrypted in (False,True):
-   d=extdir/('protected' if encrypted else 'plain');d.mkdir();cap=must(owner('/api/workspaces/authorize',{'operation':'export','path':str(d)}))['capability'];body={'capability':cap,'name':'external','protected':encrypted}
-   if encrypted:body['password']='test-password'
-   made=must(owner('/api/workspaces/create-external',body),201);attach={'capability':made['capability']}
-   if encrypted:attach.update(password='test-password',test_protected=True)
-   w=must(owner('/api/workspaces/attach',attach));spaces.append(('external-protected' if encrypted else 'external',w['id']))
+  spaces=[('local','default')]
   for label,wid in spaces:
    prefix='/api/w/'+wid
    notes=[]

@@ -72,7 +72,7 @@ fn nemotron_model_download_status(app: tauri::AppHandle) -> Result<String, Strin
 struct TransferBackend { port:u16, token:String }
 #[tauri::command]
 async fn select_workspace_directory(app:tauri::AppHandle,operation:String)->Result<Option<String>,String> {
-    if operation!="import" && operation!="export" && operation!="attach" {return Err("Недопустимая операция.".into())}
+    if operation!="import" && operation!="export" {return Err("Недопустимая операция.".into())}
     use tauri::Manager;
     let auth=app.try_state::<TransferBackend>().ok_or("Выбор папки недоступен в этом режиме.")?;
     let port=auth.port;let token=auth.token.clone();
@@ -261,7 +261,11 @@ fn main() {
     fn secret()->std::io::Result<String> {let mut b=[0u8;32];fs::File::open("/dev/urandom")?.read_exact(&mut b)?; Ok(b.iter().map(|b|format!("{b:02x}")).collect())}
     fn launch(exe:&std::path::Path,args:&[String],input:&str,slot:&AtomicI32)->Result<(Child,u16),Box<dyn std::error::Error>> {
         let mut command=Command::new(exe); command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()); unsafe {command.pre_exec(|| {if libc::setsid()<0 {return Err(std::io::Error::last_os_error());} Ok(())});} let mut c=command.spawn()?; slot.store(c.id() as i32,Ordering::Relaxed);
-        let result=(|| -> Result<u16,Box<dyn std::error::Error>> { c.stdin.take().ok_or("missing stdin")?.write_all(input.as_bytes())?; let mut line=String::new(); BufReader::new(c.stdout.take().ok_or("missing stdout")?).read_line(&mut line)?; Ok(line.trim().parse()?) })();
+        let result=(|| -> Result<u16,Box<dyn std::error::Error>> { c.stdin.take().ok_or("missing stdin")?.write_all(input.as_bytes())?; let mut line=String::new(); BufReader::new(c.stdout.take().ok_or("missing stdout")?).read_line(&mut line)?; if line.trim()=="ATLAS_LEGACY_WORKSPACE" {
+            let _=Command::new("/usr/bin/osascript").args(["-e",r#"display alert "Atlas не открыл пространство" message "Обнаружен старый формат или незавершённый перенос. Откройте данные в Atlas 0.0.47. Исходные данные сохранены." as critical"#]).status();
+            return Err("unsupported workspace format".into())
+        }
+        Ok(line.trim().parse()?) })();
         match result {Ok(port)=>Ok((c,port)),Err(e)=>{unsafe {libc::kill(-(c.id() as i32),libc::SIGTERM);} let _=c.wait();slot.store(0,Ordering::Relaxed);Err(e)}}
     }
     tauri::Builder::default().setup(|app| {
@@ -284,6 +288,10 @@ fn main() {
         {
             let legacy=if std::env::var_os("ATLAS_TEST_DATA_DIR").is_some() {data.join("legacy/atlas")} else {fs::read_to_string(data.join("legacy-workspace-root")).ok().map(|value|std::path::PathBuf::from(value.trim())).filter(|path|path.is_absolute()).unwrap_or_else(||data.join("legacy/atlas"))};
             let default=legacy.join("demo-workspace"); let registry=legacy.join(".demo-workspace-workspaces");
+            if [".atlas-protected","workspace.atlas"].iter().any(|name| !matches!(fs::symlink_metadata(default.join(name)),Err(e) if e.kind()==std::io::ErrorKind::NotFound)) {
+                let _=Command::new("/usr/bin/osascript").args(["-e",r#"display alert "Atlas не открыл пространство" message "Откройте пространство старого формата в Atlas 0.0.47. Исходные данные сохранены." as critical"#]).status();
+                return Err("unsupported workspace format".into())
+            }
             if registry.is_dir() && (default.join("atlas.sqlite3").is_file() || registry.join(".default-deleted").is_file()) {workspace=registry;legacy_default=Some(default);}
         }
         fs::create_dir_all(&workspace)?;

@@ -1,6 +1,6 @@
 import json,os,pathlib,socket,subprocess,sys,tempfile,threading,time,urllib.request,uuid
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='atlas-agent-rag-') as t:
+with tempfile.TemporaryDirectory(prefix='a') as t:
  root=pathlib.Path(t).resolve();sockdir=root/'socket';sockdir.mkdir(mode=0o700);production=len(sys.argv)>3 and sys.argv[3]=='production';sockdir=pathlib.Path('/tmp')/f'atlas-agent-{os.getuid()}' if production else sockdir;assert not (sockdir/'agent.sock').exists(), 'Atlas agent socket is already active';models=root/'models';models.mkdir(); source=pathlib.Path(os.environ['ATLAS_TEST_MODEL_DIR']);
  for name in ('embeddinggemma-2-q8.gguf','gemma-4-e2b-it-q4.gguf'):(models/name).symlink_to(source/name)
  (models/'settings.json').write_text(json.dumps({'embedding_variant':'q8','embedding':'cpu','llm':'cpu','semantic_enabled':True,'rag_enabled':True,'lexical_enabled':True,'image_enabled':False,'agentic':False,'idle_enabled':True,'idle_minutes':15,'model':'e2b'}));env=dict(os.environ,ATLAS_TEST_AGENT_SOCKET_DIR=str(sockdir));mock=pathlib.Path(os.environ['ATLAS_TEST_LLAMA']).resolve();p=subprocess.Popen([sys.argv[1],'--root',str(root/'data'),'--port','0','--enable-agent-socket','--rag-model-dir',str(models),'--model-path',str(models/'embeddinggemma-2-q8.gguf'),'--llama-server',str(mock)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)

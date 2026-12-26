@@ -1,6 +1,6 @@
 import json,os,pathlib,socket,subprocess,sys,tempfile,threading,time,urllib.request,uuid
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='atlas-agent-rag-') as t:
+with tempfile.TemporaryDirectory(prefix='a') as t:
  root=pathlib.Path(t).resolve();sockdir=root/'socket';sockdir.mkdir(mode=0o700);production=len(sys.argv)>3 and sys.argv[3]=='production';sockdir=pathlib.Path('/tmp')/f'atlas-agent-{os.getuid()}' if production else sockdir;assert not (sockdir/'agent.sock').exists(), 'Atlas agent socket is already active';models=root/'models';models.mkdir();(models/'embeddinggemma-2-q8.gguf').write_bytes(b'fake');(models/'gemma-4-e2b-it-q4.gguf').write_bytes(b'fake');(models/'settings.json').write_text(json.dumps({'embedding_variant':'q8','embedding':'cpu','llm':'cpu','semantic_enabled':True,'rag_enabled':True,'lexical_enabled':True,'image_enabled':False,'agentic':False,'idle_enabled':True,'idle_minutes':15,'model':'e2b'}));env=dict(os.environ,ATLAS_TEST_AGENT_SOCKET_DIR=str(sockdir),ATLAS_STREAM_FIXTURE=str(root));mock=pathlib.Path(__file__).with_name('mock-stream.py').resolve();p=subprocess.Popen([sys.argv[1],'--root',str(root/'data'),'--port','0','--enable-agent-socket','--rag-model-dir',str(models),'--model-path',str(models/'embeddinggemma-2-q8.gguf'),'--llama-server',str(mock)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
  try:
   p.stdin.write('owner\n');p.stdin.flush();port=p.stdout.readline().strip();assert port.isdigit()
@@ -25,13 +25,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-agent-rag-') as t:
    settings.update(semantic_enabled=True,rag_enabled=True)
    assert owner('/api/settings/app',settings,'PUT')[0]==200
 
-  if kind=='protected':wid=owner('/api/workspaces',{'name':'protected','protected':True,'password':'password'})[1]['id']
-  if kind.startswith('external'):
-   disk=root/'disk';disk.mkdir();cap=owner('/api/workspaces/authorize',{'operation':'export','path':str(disk)})[1]['capability'];locked=kind=='external-protected';args={'capability':cap,'name':'ext','protected':locked}
-   if locked:args['password']='password'
-   made=owner('/api/workspaces/create-external',args)[1];args={'capability':made['capability']}
-   if locked:args.update(password='password',test_protected=True)
-   wid=owner('/api/workspaces/attach',args)[1]['id']
   profiles=[owner('/api/agents',{'name':n})[1] for n in ['A','B']]
   for profile in profiles:assert owner('/api/agents/'+profile['id'],{'name':profile['name'],'permissions':{wid:{'read':True,'semantic':True,'smart':True,'lexical':True}}},'PUT')[0]==200
   status,note=owner('/api/w/'+wid+'/notes',{'title':'Fact','text':'The secret fact is a test fact.'});assert status==201

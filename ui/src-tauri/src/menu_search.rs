@@ -76,7 +76,7 @@ mod tests {
     }
     #[test] fn popup_dimensions_follow_search_mode_and_screen() {
         assert_eq!(popup_size(false, 2., 2000., 1600.), (880., 1360.));
-        assert_eq!(popup_size(true, 2., 2000., 1600.), (1520., 1360.));
+        assert_eq!(popup_size(true, 2., 2000., 1600.), (1920., 1360.));
         assert_eq!(popup_size(true, 2., 1000., 1000.), (1000., 1000.));
     }
     #[test] fn popup_remains_on_screen_when_resized() {

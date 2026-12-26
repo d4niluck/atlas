@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the same FAISS revision as Linux and a portable OpenMP runtime.
+# Build the pinned FAISS revision and a portable OpenMP runtime.
 set -euo pipefail
 if [ "$#" -ne 3 ]; then
   echo 'Usage: build-faiss.sh FAISS_SOURCE LLVM_SOURCE OUTPUT_DIR' >&2

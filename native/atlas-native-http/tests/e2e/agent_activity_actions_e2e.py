@@ -1,6 +1,6 @@
 import hashlib,json,os,pathlib,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='ata-',dir='/private/tmp') as tmp:
+with tempfile.TemporaryDirectory(prefix='a') as tmp:
  root=pathlib.Path(tmp).resolve();sockdir=root/'sock';sockdir.mkdir(mode=0o700)
  env=dict(os.environ,ATLAS_TEST_AGENT_SOCKET_DIR=str(sockdir),ATLAS_TEST_REQUIRE_NOTE_LEASE='1',ATLAS_TEST_AGENT_UPLOAD='1')
  p=subprocess.Popen([sys.argv[1],'--root',str(root/'data'),'--port','0','--enable-agent-socket'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
@@ -13,7 +13,6 @@ with tempfile.TemporaryDirectory(prefix='ata-',dir='/private/tmp') as tmp:
    if (sockdir/'agent.sock').exists():break
    time.sleep(.02)
   wid='default'
-  if len(sys.argv)>2 and sys.argv[2]=='protected':wid=owner('/api/workspaces',{'name':'protected','protected':True,'password':'test-password'})['id']
   a=owner('/api/agents',{'name':'fixture'});key=a['token'];aid=a['id'];owner('/api/agents/'+aid,{'name':'fixture','permissions':{wid:{'read':True,'add':True,'edit':True,'lexical':True}}},'PUT')
   def agent(method,endpoint,body=None):
    raw=b'' if body is None else json.dumps(body).encode()

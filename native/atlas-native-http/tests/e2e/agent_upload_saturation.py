@@ -1,7 +1,7 @@
 import hashlib,json,os,pathlib,socket,subprocess,sys,tempfile,threading,time,urllib.request,urllib.error
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='atlas-upload-e2e-',dir='/private/tmp') as t:
- local = len(sys.argv)>2 and sys.argv[2] in ('local-protected','local-plain'); protected = len(sys.argv)>2 and sys.argv[2] in ('protected','local-protected'); root=pathlib.Path(t); sockdir=root/'sock';sockdir.mkdir(mode=0o700); disk=root/'disk';disk.mkdir()
+with tempfile.TemporaryDirectory(prefix='a') as t:
+ root=pathlib.Path(t); sockdir=root/'sock';sockdir.mkdir(mode=0o700); disk=root/'disk';disk.mkdir()
  tmp=root/'tmp';tmp.mkdir();barrier=root/'finish-barrier';barrier.mkdir();chunk_barrier=root/'chunk-barrier';chunk_barrier.mkdir();cleanup_barrier=root/'cleanup-barrier';cleanup_barrier.mkdir();(cleanup_barrier/'enabled').touch();env=dict(os.environ,ATLAS_TEST_AGENT_UPLOAD_CLEANUP_BARRIER=str(cleanup_barrier),TMPDIR=str(tmp),ATLAS_TEST_AGENT_SOCKET_DIR=str(sockdir),ATLAS_TEST_REQUIRE_NOTE_LEASE='1',ATLAS_TEST_AGENT_UPLOAD='1',ATLAS_TEST_UPLOAD_IDLE_MS='60000',ATLAS_TEST_AGENT_UPLOAD_FINISH_BARRIER=str(barrier),ATLAS_TEST_AGENT_UPLOAD_CHUNK_BARRIER=str(chunk_barrier))
  p=subprocess.Popen([sys.argv[1],'--root',str(root/'data'),'--port','0','--enable-agent-socket'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env,start_new_session=True)
  try:
@@ -21,9 +21,9 @@ with tempfile.TemporaryDirectory(prefix='atlas-upload-e2e-',dir='/private/tmp') 
   for _ in range(100):
    if (sockdir/'agent.sock').exists():break
    time.sleep(.02)
-  status,w=owner('/api/workspaces',{'name':'Quota','protected':True,'password':'test-password'});assert status==201,(status,w);wid=w['id'];profiles=[]
+  status,w=owner('/api/workspaces',{'name':'Local'});assert status==201,(status,w);wid=w['id'];profiles=[]
   for n in range(17):
-   a=owner('/api/agents',{'name':f'agent-{n}'})[1];assert owner('/api/agents/'+a['id'],{'name':a['name'],'permissions':{wid:{'add':True}}},'PUT')[0]==200;profiles.append(a)
+   a=owner('/api/agents',{'name':f'agent-{n}'})[1];assert owner('/api/agents/'+a['id'],{'name':a['name'],'permissions':{wid:{'read':True,'add':True}}},'PUT')[0]==200;profiles.append(a)
   begin=lambda n:{'action':'begin','name':'zero.txt','size':0,'request_id':f'request-{n}','digest':hashlib.sha256(b'').hexdigest()}
   for n,a in enumerate(profiles[:16]):
    status,r=agent(wid,a['token'],begin(n));assert status==201,(n,status,r)

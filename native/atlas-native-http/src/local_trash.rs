@@ -23,8 +23,7 @@ pub fn cleanup(dir: &fs::File) -> Result<bool, Box<dyn std::error::Error>> {
         if error.kind()==io::ErrorKind::WouldBlock{return Ok(false)}
         return Err(error.into());
     }
-    let mut worker=crate::workspace_worker::Worker::start(dir)?;
-    let response=worker.request(&serde_json::json!({"action":"purge-expired"}))?;
-    let value=response.get("ok").ok_or_else(||response["error"].as_str().unwrap_or("cleanup failed").to_owned())?;
+    let (status,value)=crate::portable_worker::run(dir,&serde_json::json!({"operation":"purge-expired"}))?;
+    if status!=200{return Err("cleanup failed".into())}
     Ok(value["purged"].as_bool().unwrap_or(false))
 }

@@ -1,6 +1,6 @@
 import json,os,pathlib,socket,subprocess,sys,tempfile,time,threading,urllib.request,urllib.error
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-with tempfile.TemporaryDirectory(prefix='atlas-edit-agent-') as t:
+with tempfile.TemporaryDirectory(prefix='a') as t:
  root=pathlib.Path(t).resolve(); sockdir=root/'socket';sockdir.mkdir(mode=0o700)
  models=root/'models';models.mkdir();(models/'embeddinggemma-2-q8.gguf').write_bytes(b'fake-model');(models/'settings.json').write_text(json.dumps({'embedding_variant':'q8','embedding':'cpu','llm':'cpu','semantic_enabled':True,'rag_enabled':False,'lexical_enabled':True,'image_enabled':False,'agentic':False,'idle_enabled':True,'idle_minutes':15,'model':'e2b'}));mock=pathlib.Path(__file__).with_name('mock-portable-embedding-server.py').resolve()
  barrier=root/'barrier';barrier.mkdir();(barrier/'resume').touch()
@@ -89,91 +89,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-edit-agent-') as t:
    assert owner('/api/w/default/notes/'+notes[0])[1]['text']==flag
 
   test_profile=owner('/api/agents',{'name':'storage'})[1];key=test_profile['token'];test_permissions={}
-  status,locked=owner('/api/workspaces',{'name':'Protected','protected':True,'password':'test-password'});assert status==201,(status,locked)
-  storage=[('protected',locked['id'])];external_paths={}
-  disk=root/'disk';disk.mkdir()
-  for is_protected in (False,True):
-   cap=owner('/api/workspaces/authorize',{'operation':'export','path':str(disk)})[1]['capability']
-   args={'capability':cap,'name':'External '+str(is_protected),'protected':is_protected}
-   if is_protected:args['password']='test-password'
-   status,made=owner('/api/workspaces/create-external',args);assert status==201,(status,made)
-   args={'capability':made['capability']}
-   if is_protected:args.update({'password':'test-password','test_protected':True})
-   status,attached=owner('/api/workspaces/attach',args);assert status==200,(is_protected,status,attached,made)
-   external_paths[attached['id']]=made['path'];storage.append(('external protected' if is_protected else 'external',attached['id']))
-  for kind,wid in storage:
-   status,note=owner('/api/w/'+wid+'/notes',{'title':kind,'text':'old'});assert status==201,(kind,status,note)
-   test_permissions[wid]={'read':True,'edit':True,'add':True}
-   assert owner('/api/agents/'+test_profile['id'],{'name':'storage','permissions':test_permissions},'PUT')[0]==200
-   create_path=f'/api/agent/{wid}/notes'
-   request={'title':'Created by agent','text':'agent content','request_id':'same-request'}
-   status,created=agent(create_path,key,request);assert status==201,(kind,status,created)
-   status,replay=agent(create_path,key,request);assert status==201 and replay['id']==created['id'] and replay['replayed'],(kind,status,replay)
-   status,_=agent(create_path,key,{**request,'text':'different'});assert status==409,(kind,status)
-   status,board=owner('/api/w/'+wid+'/board');assert status==200 and len([v for v in board['objects'] if v['id']==created['id']])==1,(kind,board)
-   (root/'skip_enqueue').touch()
-   status,failed_enqueue=agent(create_path,key,{'title':'Queued','text':'new agent create indexed','request_id':'failed-enqueue'});assert status==201,(kind,status,failed_enqueue)
-   (root/'skip_enqueue').unlink();deadline=time.monotonic()+30;found_created=False
-   while time.monotonic()<deadline:
-    status,res=owner('/api/w/'+wid+'/search',{'query':'new agent create indexed','mode':'semantic'})
-    if status==200 and any(v.get('id')==failed_enqueue['id'] for v in res.get('results',[])):found_created=True;break
-    time.sleep(.1)
-   assert found_created,(kind,'create enqueue recovery',status,res)
-
-   ap=f'/api/agent/{wid}/notes/{note["id"]}/edit'
-   status,held=agent(ap,key,{'action':'acquire'});assert status==200,(kind,status,held)
-   status,result=agent(ap,key,{'action':'commit','lease':held['lease'],'title':kind,'text':'fresh'});assert status==200,(kind,status,result)
-   assert owner('/api/w/'+wid+'/notes/'+note['id'])[1]['text']=='fresh',kind
-   deadline=time.monotonic()+40;found=False
-   while time.monotonic()<deadline:
-    status,res=owner('/api/w/'+wid+'/search',{'query':'fresh','mode':'semantic'})
-    if status==200 and any(x.get('id')==note['id'] and 'fresh' in str(x) for x in res.get('results',[])):found=True;break
-    time.sleep(.1)
-   assert found,(kind,status,res)
-   (root/'skip_enqueue').touch()
-   status,result=agent(ap,key,{'action':'commit','lease':held['lease'],'title':kind,'text':'durable_changed_marker'});assert status==200,(kind,status,result)
-   (root/'skip_enqueue').unlink()
-   deadline=time.monotonic()+8;found=False
-   while time.monotonic()<deadline:
-    status,res=owner('/api/w/'+wid+'/search',{'query':'durable_changed_marker','mode':'semantic'})
-    if status==200 and any(x.get('id')==note['id'] and 'durable_changed_marker' in str(x) for x in res.get('results',[])):found=True;break
-    time.sleep(.1)
-   assert found,(kind,'failed to recover after skipped enqueue',status,res)
-
-   assert agent(ap,key,{'action':'release','lease':held['lease']})[0]==200
-   if kind in ('protected','external','external protected'):
-    test_permissions[wid].update(semantic=True,lexical=True)
-    assert owner('/api/agents/'+test_profile['id'],{'name':'storage','permissions':test_permissions},'PUT')[0]==200
-    for mode in ('semantic','hybrid'):
-     deadline=time.monotonic()+20
-     while time.monotonic()<deadline:
-      status,result=agent(f'/api/agent/{wid}/search',key,{'query':'durable_changed_marker','mode':mode})
-      if status==200:break
-      assert status==503,(kind,mode,status,result);time.sleep(.1)
-     assert status==200 and any(x.get('id')==note['id'] for x in result.get('results',[])),(kind,mode,status,result)
-   if kind=='external':
-    (create_barrier/'ready').unlink(missing_ok=True);(create_barrier/'resume').unlink();slow_create=[];closed=[]
-    create_thread=threading.Thread(target=lambda:slow_create.append(agent(create_path,key,{'title':'close race','text':'close race','request_id':'close-race'})));create_thread.start();deadline=time.monotonic()+5
-    while not (create_barrier/'ready').exists() and time.monotonic()<deadline:time.sleep(.01)
-    assert (create_barrier/'ready').exists();close_thread=threading.Thread(target=lambda:closed.append(owner('/api/workspaces/'+wid+'/close',{})));close_thread.start();time.sleep(.2);assert close_thread.is_alive(),'close must wait for create'
-    (create_barrier/'resume').touch();create_thread.join(10);close_thread.join(10);assert not create_thread.is_alive() and slow_create[0][0]==201 and closed[0][0]==200,(slow_create,closed)
-    status,v=owner('/api/workspaces/authorize',{'operation':'attach','path':external_paths[wid]});assert status==200,(status,v);status,v=owner('/api/workspaces/attach',{'capability':v['capability'],'id':wid});assert status==200,(status,v)
-    status,replayed=agent(create_path,key,{'title':'close race','text':'close race','request_id':'close-race'});assert status==201 and replayed['replayed'],(status,replayed)
-    slow=owner('/api/agents',{'name':'slow-create'})[1];assert owner('/api/agents/'+slow['id'],{'name':'slow-create','permissions':{wid:{'add':True}}},'PUT')[0]==200
-    (create_barrier/'ready').unlink(missing_ok=True);(create_barrier/'resume').unlink();pending_create=[]
-    thread=threading.Thread(target=lambda:pending_create.append(agent(create_path,slow['token'],{'title':'slow','text':'slow','request_id':'slow-create'})));thread.start();deadline=time.monotonic()+5
-    while not (create_barrier/'ready').exists() and time.monotonic()<deadline:time.sleep(.01)
-    assert (create_barrier/'ready').exists();status,_=owner('/api/agents/'+slow['id'],None,'DELETE');assert status==202,status
-    status,catalog=owner('/api/agents');assert status==200 and slow['id'] in catalog['pending_ids'],catalog
-    (create_barrier/'resume').touch();thread.join(10);assert not thread.is_alive() and pending_create[0][0]==201,pending_create
-    assert agent(create_path,slow['token'],{'title':'slow','text':'slow','request_id':'slow-create'})[0]==403
-    (worker_barrier/'ready').unlink(missing_ok=True);(worker_barrier/'resume').unlink();acquired=[]
-    thread=threading.Thread(target=lambda:acquired.append(agent(ap,key,{'action':'acquire'})));thread.start();deadline=time.monotonic()+5
-    while not (worker_barrier/'ready').exists() and time.monotonic()<deadline:time.sleep(.01)
-    assert (worker_barrier/'ready').exists()
-    assert owner('/api/agents/'+test_profile['id'],{'name':'storage','permissions':{}},'PUT')[0]==200
-    (worker_barrier/'resume').touch();thread.join(10);assert not thread.is_alive() and acquired[0][0]==409,acquired
-    assert owner('/api/agents/'+test_profile['id'],{'name':'storage','permissions':test_permissions},'PUT')[0]==200
 
   test_permissions['default']={'read':True,'semantic':True,'lexical':False}
   assert owner('/api/agents/'+test_profile['id'],{'name':'storage','permissions':test_permissions},'PUT')[0]==200

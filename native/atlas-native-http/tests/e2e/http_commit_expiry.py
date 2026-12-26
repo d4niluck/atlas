@@ -1,6 +1,6 @@
 import concurrent.futures,json,os,pathlib,subprocess,sys,tempfile,time,urllib.request,urllib.error
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
-for mode in ('local','protected','external','protected-external'):
+for mode in ('local',):
  with tempfile.TemporaryDirectory(prefix='atlas-commit-expiry-') as tmp:
   root=pathlib.Path(tmp);barrier=root/'barrier';barrier.mkdir();env={**os.environ,'ATLAS_TEST_REQUIRE_NOTE_LEASE':'1','ATLAS_TEST_EDIT_TTL_MS':'200','ATLAS_TEST_EDIT_COMMIT_BARRIER':str(barrier)}
   p=subprocess.Popen([sys.argv[1],'--root',str(root/'data'),'--port','0'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
@@ -12,12 +12,6 @@ for mode in ('local','protected','external','protected-external'):
      with urllib.request.urlopen(r,timeout=10) as x:return x.status,json.load(x)
     except urllib.error.HTTPError as x:return x.code,json.load(x)
    wid='default'
-   if mode=='protected':
-    status,w=req('/api/workspaces',{'name':'Protected','protected':True,'password':'test-password'});assert status==201,(mode,status,w);wid=w['id']
-   if 'external' in mode:
-    disk=root/'disk';disk.mkdir();status,c=req('/api/workspaces/authorize',{'operation':'export','path':str(disk)});assert status==200
-    protected=mode=='protected-external';status,w=req('/api/workspaces/create-external',{'capability':c['capability'],'name':'External','protected':protected,'password':'test-password'});assert status==201,(mode,status,w)
-    status,w=req('/api/workspaces/attach',{'capability':w['capability'],'password':'test-password','test_protected':protected});assert status==200,(mode,status,w);wid=w['id']
    prefix='/api/w/'+wid;status,n=req(prefix+'/notes',{'title':'Title','text':'Old'});assert status==201,(mode,status,n);note=prefix+'/notes/'+n['id'];status,lease=req(note+'/edit-lease',{'action':'acquire'});assert status==200,(mode,status,lease)
    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     commit=pool.submit(req,note+'/edit-commit',{'lease':lease['lease'],'title':'New','text':'Committed'})

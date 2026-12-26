@@ -15,7 +15,7 @@ import urllib.request
 
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 backend, cli = map(lambda p: str(pathlib.Path(p).resolve()), sys.argv[1:3])
-with tempfile.TemporaryDirectory(prefix='atlas-note-', dir='/tmp') as tmp:
+with tempfile.TemporaryDirectory(prefix='a') as tmp:
     root = pathlib.Path(tmp)
     socket_dir = root / 'socket'
     socket_dir.mkdir(mode=0o700)
@@ -56,28 +56,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-note-', dir='/tmp') as tmp:
         key.write_text(profile['token'])
         key.chmod(0o600)
         spaces = [('local', 'default')]
-        protected = require(owner('/api/workspaces', {'name': 'protected', 'protected': True, 'password': 'test-password'}), 201)
-        spaces.append(('protected', protected['id']))
-        code, migration = owner('/api/w/' + protected['id'] + '/search-migration/start', {'password': 'test-password'})
-        assert code in (200, 202, 409), (code, migration)
-        for _ in range(1200):
-            state = require(owner('/api/w/' + protected['id'] + '/search-migration/status'))
-            if state['status'] == 'completed': break
-            assert state['status'] != 'failed', state
-            time.sleep(.05)
-        else: raise AssertionError('protected search migration timed out')
-        for encrypted in (False, True):
-            path = root / ('external-protected' if encrypted else 'external')
-            path.mkdir()
-            cap = require(owner('/api/workspaces/authorize', {'operation': 'export', 'path': str(path)}))['capability']
-            payload = {'capability': cap, 'name': path.name, 'protected': encrypted}
-            if encrypted:
-                payload['password'] = 'test-password'
-            made = require(owner('/api/workspaces/create-external', payload), 201)
-            attach = {'capability': made['capability']}
-            if encrypted:
-                attach.update(password='test-password', test_protected=True)
-            spaces.append((path.name, require(owner('/api/workspaces/attach', attach))['id']))
         permissions = {wid: {'read': True, 'add': True, 'edit': True} for _, wid in spaces}
         require(owner('/api/agents/' + profile['id'], {'name': 'test-agent', 'permissions': permissions}, 'PUT'))
 
@@ -152,13 +130,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-note-', dir='/tmp') as tmp:
             with huge.open('wb') as f:
                 for _ in range(100): f.write(b'x' * (1024*1024))
             for label, wid in spaces:
-                if 'protected' in label:
-                    for _ in range(2400):
-                        code, state = owner('/api/w/' + wid + '/search-migration/status')
-                        if code == 200 and state.get('status') == 'completed': break
-                        assert state.get('status') != 'failed', (label, state)
-                        time.sleep(.05)
-                    else: raise AssertionError((label, 'migration timed out'))
                 source.write_text('initial\n' * 10000, encoding='utf-8')
                 made = invoke('create', wid, 'Initial 100 MiB', str(source), 'edit-boundary-' + label, timeout=300)
                 assert made.returncode == 0, (label, made.stderr)

@@ -11,13 +11,7 @@ with tempfile.TemporaryDirectory(prefix='atlas-owner-page-') as name:
    except urllib.error.HTTPError as e:return e.code,json.load(e)
   def ok(response,expected=200):
    status,data=response;assert status==expected,(status,data);return data
-  spaces=[('local','default')];x=ok(req('/api/workspaces',{'name':'protected','protected':True,'password':'test-password'}),201);spaces.append(('protected',x['id']))
-  for encrypted in (False,True):
-   d=root/('ep' if encrypted else 'e');d.mkdir();cap=ok(req('/api/workspaces/authorize',{'operation':'export','path':str(d)}))['capability'];payload={'capability':cap,'name':d.name,'protected':encrypted}
-   if encrypted:payload['password']='test-password'
-   made=ok(req('/api/workspaces/create-external',payload),201);attach={'capability':made['capability']}
-   if encrypted:attach.update(password='test-password',test_protected=True)
-   spaces.append((d.name,ok(req('/api/workspaces/attach',attach))['id']))
+  spaces=[('local','default')]
   for label,wid in spaces:
    note=ok(req('/api/w/'+wid+'/notes',{'title':'title','text':'a🙂бcd'}),201);nid=note['id'];base='/api/w/'+wid+'/notes/'+nid
    if label=='local':

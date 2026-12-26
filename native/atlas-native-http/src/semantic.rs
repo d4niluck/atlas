@@ -108,21 +108,21 @@ impl SemanticService {
  pub fn active_device(&self)->Result<Option<String>,()>{self.model.try_lock().map(|slot|slot.encoder.as_ref().map(|_|slot.device.clone())).map_err(|_|())}
  pub fn unload_if_idle(&self,age:std::time::Duration)->bool {if let Ok(mut slot)=self.model.try_lock(){if slot.last_used.elapsed()>=age {slot.encoder.take();return true}}false}
  pub fn worker_model_identity(&self)->Result<String,String>{Ok(self.identity.read().map_err(|_|"model unavailable")?.0.clone())}
- pub fn worker_model_identities(&self)->Result<(String,String),String>{Ok(self.identity.read().map_err(|_|"model unavailable")?.clone())}
+
  pub fn matches_identity(&self,key:&str)->bool {self.identity.read().is_ok_and(|ids|atlas_llama_probe::index_keys_compatible(&ids.0,key)||atlas_llama_probe::index_keys_compatible(&ids.1,key))}
- pub fn worker_encode(&self,text:&str,query:bool)->Result<Vec<f32>,String>{acquire(&self.model,&self.queue)?.encode(text,query)}
- pub fn with_model_identity<T>(&self,expected:&str,f:impl FnOnce()->Result<T,String>)->Result<T,String>{let _guard=self.model.lock().map_err(|_|"model unavailable")?;if self.worker_model_identity()?!=expected{return Err("Модель поиска изменилась".into())}f()}
- pub fn worker_encode_expected(&self,expected:&str,text:&str,query:bool)->Result<Vec<f32>,String>{let model=acquire(&self.model,&self.queue)?;if self.worker_model_identity()?!=expected{return Err("Модель поиска изменилась".into())}model.encode(text,query)}
- pub fn worker_encode_image_expected(&self,expected:&str,bytes:&[u8],mime:&str)->Result<Vec<f32>,String>{let model=acquire(&self.model,&self.queue)?;if self.worker_model_identity()?!=expected{return Err("Модель поиска изменилась".into())}model.encode_image(bytes,mime)}
- pub fn worker_encode_index(&self,expected:&str,text:&str,should_continue:impl Fn()->bool)->Result<Vec<f32>,String>{let model=acquire_model(&self.model,&self.queue,should_continue,true)?;if self.worker_model_identity()?!=expected{return Err("Модель поиска изменилась".into())}model.encode(text,false)}
- pub fn worker_encode_image_index(&self,expected:&str,bytes:&[u8],mime:&str,should_continue:impl Fn()->bool)->Result<Vec<f32>,String>{validate_image(bytes,mime)?;let model=acquire_model(&self.model,&self.queue,should_continue,true).map_err(|e|format!("{}{e}",atlas_joined_probe::INDEX_ABORT_PREFIX))?;if self.worker_model_identity()?!=expected{return Err(format!("{}Модель поиска изменилась",atlas_joined_probe::INDEX_ABORT_PREFIX))}model.encode_image(bytes,mime).map_err(index_abort)}
+ #[cfg(test)] pub fn worker_encode(&self,text:&str,query:bool)->Result<Vec<f32>,String>{acquire(&self.model,&self.queue)?.encode(text,query)}
+
+
+
+
+
 
  pub fn index_enabled(&self)->bool{self.enabled.load(Ordering::Acquire)}
- pub fn worker_images_enabled(&self)->bool{self.model.lock().map(|m|m.images).unwrap_or(false)}
- pub fn worker_encode_image(&self,bytes:&[u8],mime:&str)->Result<Vec<f32>,String>{acquire(&self.model,&self.queue)?.encode_image(bytes,mime)}
+
+
 
  pub fn start(exe:&str,model_path:&str)->Result<Self,String>{Self::start_inner(exe,model_path,None,"cpu")}
- #[cfg(feature="test-hook")]
+ #[cfg(any(test,feature="test-hook"))]
  pub fn start_with_hook(exe:&str,model_path:&str,ready:mpsc::Sender<()>,resume:mpsc::Receiver<()>)->Result<Self,String>{Self::start_inner(exe,model_path,Some((ready,resume)),"cpu")}
  pub fn start_device(exe:&str,model_path:&str,device:&str)->Result<Self,String>{Self::start_inner(exe,model_path,None,device)}
  pub fn start_lazy(exe:&str,model_path:&str,device:&str)->Result<Self,String>{Self::start_slot(exe,model_path,None,device,true)}
@@ -164,30 +164,30 @@ impl SemanticService {
   Ok(Self {identity,sender,states,model,queue,enabled:Arc::new(std::sync::atomic::AtomicBool::new(true)),counter,model_epoch:Arc::new(AtomicU64::new(0)),cache_instance:uuid::Uuid::new_v4()})
  }
 
- pub fn protected_identity(&self)->String{self.identity.read().unwrap().0.clone()}
- pub fn protected_build(&self,mut next:impl FnMut()->Result<Option<(String,String,String,String)>,String>,mut image:impl FnMut(&str)->Result<Option<Vec<u8>>,String>,previous:Option<(&atlas_faiss_probe::Index,&Value)>,force:bool,should_continue:impl Fn()->bool,progress:impl Fn(&str,usize,usize))->Result<(Vec<u8>,Value),String>{
-  let epoch=self.model_epoch.load(Ordering::Acquire);let identity=self.worker_model_identity()?;let still_current=||self.model_epoch.load(Ordering::Acquire)==epoch && self.worker_model_identity().is_ok_and(|current|current==identity) && should_continue();
-  let (alternate,diagnostic,images)={let m=acquire_model(&self.model,&self.queue,&still_current,true)?;(m.alternate_identity().to_owned(),m.diagnostic().to_owned(),m.supports_images())};let model=QueuedEncoder{ane:false,slot:&self.model,queue:&self.queue,identity:identity.clone(),alternate,diagnostic,images,valid:&still_current};let mut builder=atlas_joined_probe::MemoryBuilder::new(&model,previous)?;
-  while let Some((id,title,body,description))=next()?{
-   if !still_current(){return Err("indexing cancelled".into())}
-   builder.push_progress(&model,&Source{id:&id,title:&title,body:&body,description:&description},&still_current,&progress)?;
-   if model.images {if let Some(mime)=image_mime(&title){match image(&id){Ok(Some(bytes))=>{if let Err(e)=builder.push_image(&model,&id,&title,&bytes,mime){if force||atlas_joined_probe::index_abort_error(&e){return Err(format!("{e} ({title})"))}eprintln!("Atlas: image indexing skipped: {e}");}},Ok(None)=>{},Err(e)=>{if force||atlas_joined_probe::index_abort_error(&e){return Err(format!("{e} ({title})"))}eprintln!("Atlas: image indexing skipped: {e}")}}}}
-  }
-  if !still_current(){return Err("indexing cancelled".into())}builder.finish(&model)
- }
 
- /// Experimental segmented build.  The caller publishes only after this returns.
- pub fn protected_build_segments(&self,mut next:impl FnMut()->Result<Option<(String,String,String,String,bool)>,String>,mut image:impl FnMut(&str,bool)->Result<Option<Vec<u8>>,String>,emit:impl FnMut(Vec<u8>,Value)->Result<(),String>,reuse:impl FnMut(&str)->Result<Option<[f32;512]>,String>,reuse_active:bool,should_continue:impl Fn()->bool)->Result<usize,String>{
-  let epoch=self.model_epoch.load(Ordering::Acquire);let identity=self.worker_model_identity()?;let still_current=||self.model_epoch.load(Ordering::Acquire)==epoch&&self.worker_model_identity().is_ok_and(|current|current==identity)&&should_continue();
-  let (alternate,diagnostic,images)={let m=acquire_model(&self.model,&self.queue,&still_current,true)?;(m.alternate_identity().to_owned(),m.diagnostic().to_owned(),m.supports_images())};let model=QueuedEncoder{ane:false,slot:&self.model,queue:&self.queue,identity:identity.clone(),alternate,diagnostic,images,valid:&still_current};let reusable=atlas_joined_probe::semantic_segments::ReuseEncoder::with_policy(&model,reuse,reuse_active);let mut builder=atlas_joined_probe::semantic_segments::SegmentBuilder::new(&reusable,emit)?;
-  while let Some((id,title,body,description,hidden))=next()?{if !still_current(){return Err("indexing cancelled".into())}builder.push_with_hidden(&Source{id:&id,title:&title,body:&body,description:&description},hidden,&still_current)?;if images{if let Some(mime)=image_mime(&title){let result=image(&id,hidden).and_then(|bytes|match bytes{Some(bytes)=>builder.push_image_with_hidden(&id,&title,&bytes,mime,hidden,&still_current),None=>Ok(())});if let Err(error)=result{if !reuse_active||atlas_joined_probe::index_abort_error(&error)||!still_current(){return Err(format!("{error} ({title})"))}eprintln!("Atlas: image indexing skipped: {error}");}}}}
-  if !still_current(){return Err("indexing cancelled".into())}builder.finish()
- }
- /// The callback reads segments from an independently opened encrypted vault.
- pub fn protected_search_segments(&self,q:&str,mut search:impl FnMut(&[f32;512])->Result<Vec<Value>,String>)->Result<Vec<Value>,String>{let model=acquire(&self.model,&self.queue)?;let vector:[f32;512]=model.encode(q,true)?.try_into().map_err(|_|"invalid dimensions")?;drop(model);let rows=search(&vector)?;Ok(rows.into_iter().map(|v|{let score=v["score"].clone();let chunks=if v["field"]=="title"{vec![]}else{vec![json!({"text":v["text"],"start":v["start"],"end":v["end"],"field":v["field"],"score":score})]};json!({"id":v["id"],"title":v["title"],"chunks":chunks,"score":score})}).collect())}
- pub fn protected_build_delta(&self,base:atlas_faiss_probe::Index,base_meta:&Value,previous:Option<(&[u8],&Value)>,next:impl FnMut()->Result<Option<(String,String,String,String)>,String>,image:impl FnMut(&str)->Result<Option<Vec<u8>>,String>,trash:&[String],should_continue:impl Fn()->bool,progress:impl Fn(&str,usize,usize))->Result<(Vec<u8>,Value,Option<(Vec<u8>,Value)>),String>{let epoch=self.model_epoch.load(Ordering::Acquire);let identity=self.worker_model_identity()?;let still_current=||self.model_epoch.load(Ordering::Acquire)==epoch&&self.worker_model_identity().is_ok_and(|current|current==identity)&&should_continue();let (alternate,diagnostic,images)={let m=acquire_model(&self.model,&self.queue,&still_current,true)?;(m.alternate_identity().to_owned(),m.diagnostic().to_owned(),m.supports_images())};let model=QueuedEncoder{ane:false,slot:&self.model,queue:&self.queue,identity:identity.clone(),alternate,diagnostic,images,valid:&still_current};let result=atlas_joined_probe::protected_overlay::prepare(&model,base,base_meta,previous,next,image,trash,&still_current,progress)?;if !still_current(){return Err("indexing cancelled".into())}Ok(result)}
- pub fn protected_search_delta(&self,index:&atlas_joined_probe::protected_overlay::SearchIndex,q:&str,ids:Option<&[String]>)->Result<Vec<Value>,String>{let model=acquire(&self.model,&self.queue)?;let rows=atlas_joined_probe::protected_overlay::search(&model,index,q,ids,128)?;Ok(rows.into_iter().map(|v|{let score=v["score"].clone();let chunks=if v["field"]=="title"{vec![]}else{vec![json!({"text":v["text"],"start":v["start"],"end":v["end"],"field":v["field"],"score":score})]};json!({"id":v["id"],"title":v["title"],"chunks":chunks,"score":score})}).collect())}
- pub fn protected_search(&self,index:&atlas_faiss_probe::Index,meta:&Value,q:&str,ids:Option<&[String]>)->Result<Vec<Value>,String>{let model=acquire(&self.model,&self.queue)?;let rows=atlas_joined_probe::search_memory(&model,index,meta,q,ids,128)?;Ok(rows.into_iter().map(|v|{let score=v["score"].clone();let chunks=if v["field"]=="title"{vec![]}else{vec![json!({"text":v["text"],"start":v["start"],"end":v["end"],"field":v["field"],"score":score})]};json!({"id":v["id"],"title":v["title"],"chunks":chunks,"score":score})}).collect())}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
  pub fn ensure(&self,dir:&Path)->Result<(),String>{
   let pending={let mut states=self.states.lock().unwrap();if states.contains_key(dir){false}else{states.insert(dir.to_owned(),State{revision:self.counter.fetch_add(1,Ordering::Relaxed)+1,..State::default()});true}};
   if pending && self.enabled.load(Ordering::Acquire) {self.sender.send(dir.to_owned()).map_err(|e|e.to_string())?}
@@ -222,7 +222,7 @@ mod lifecycle_tests {
  use super::*;
  #[test] fn image_model_crash_aborts_index(){let e=super::index_abort("model process exited");assert!(atlas_joined_probe::index_abort_error(&e));}
  fn idle_service()->SemanticService{SemanticService{identity:Arc::new(std::sync::RwLock::new((String::new(),String::new()))),sender:mpsc::channel().0,states:Arc::new(Mutex::new(HashMap::new())),model:Arc::new(Mutex::new(ModelSlot{images:false,enabled:true,encoder:None,exe:String::new(),path:String::new(),device:String::new(),last_used:std::time::Instant::now()})),queue:Arc::new(crate::model_queue::ModelQueue::new(8)),enabled:Arc::new(std::sync::atomic::AtomicBool::new(true)),counter:Arc::new(AtomicU64::new(0)),model_epoch:Arc::new(AtomicU64::new(0)),cache_instance:uuid::Uuid::new_v4()}}
- #[test] fn external_index_can_cancel_while_model_busy(){let service=idle_service();let _held=service.queue.acquire(std::time::Instant::now()+std::time::Duration::from_secs(1),||false).unwrap();let result=service.worker_encode_index("","x",||false);assert_eq!(result.err().as_deref(),Some("cancelled"));}
+
  #[test] fn chat_waits_for_pending_index_and_returns_ready_revision(){let service=idle_service();let path=PathBuf::from("/tmp/chat-index-wait-test");service.states.lock().unwrap().insert(path.clone(),State{revision:2,indexed:1,..State::default()});let copy=service.clone();let target=path.clone();let t=std::thread::spawn(move||copy.wait_ready(&target,||false,||{}));std::thread::sleep(std::time::Duration::from_millis(30));assert!(!t.is_finished());service.states.lock().unwrap().get_mut(&path).unwrap().indexed=2;assert_eq!(t.join().unwrap().unwrap(),2);}
  #[test] fn chat_does_not_wait_for_failed_or_cancelled_index(){let service=idle_service();let path=PathBuf::from("/tmp/chat-index-failure-test");service.states.lock().unwrap().insert(path.clone(),State{revision:2,indexed:1,error:Some("failure".into()),..State::default()});assert_eq!(service.wait_ready(&path,||false,||{}).unwrap_err(),"failure");let mut states=service.states.lock().unwrap();let state=states.get_mut(&path).unwrap();state.error=None;state.cancelled=true;drop(states);assert_eq!(service.wait_ready(&path,||false,||{}).unwrap_err(),"Индексация остановлена");}
  #[test]

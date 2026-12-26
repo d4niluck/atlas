@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real downloader with tiny local HTTP fixtures; no user files touched.
 Usage: python3 atlas-nemotron-loader-tests.py DOWNLOADER_RS RUSTC LIBC_RLIB
-Requires a local loopback listener and system curl/shasum (macOS) or sha256sum (Linux).
+Requires a local loopback listener and system curl/shasum on macOS.
 """
 import hashlib, http.server, os, pathlib, subprocess, sys, tempfile, threading, time
 from socketserver import ThreadingMixIn

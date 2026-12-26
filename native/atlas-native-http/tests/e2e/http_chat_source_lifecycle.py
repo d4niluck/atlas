@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Source staleness and deletion in an isolated synthetic workspace."""
 import argparse,http.client,json,os,pathlib,signal,subprocess,tempfile,threading,time,uuid
-p=argparse.ArgumentParser();p.add_argument('--backend',required=True);p.add_argument('--proxy',required=True);p.add_argument('--resources',required=True);p.add_argument('--workspace',choices=['local','protected','external'],required=True);args=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--backend',required=True);p.add_argument('--proxy',required=True);p.add_argument('--resources',required=True);p.add_argument('--workspace',choices=['local'],required=True);args=p.parse_args()
 token='atlas-test-token-0123456789abcdefghij';bootstrap='atlas-test-bootstrap-0123456789abcdef';processes=[]
 def start(command,secret,env):
  p=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True,env=env);processes.append(p);p.stdin.write(secret);p.stdin.flush();port=p.stdout.readline().strip();assert port.isdigit(),('startup',port,p.stderr.read()[-1000:]);return int(port)
@@ -21,17 +21,10 @@ with tempfile.TemporaryDirectory(prefix='atlas-chat-source-contract-') as tmp:
  try:
   backend=start([args.backend,'--root',str(root/'data'),'--port','0','--token-stdin','--model-path',str(models/'embeddinggemma-2-q8.gguf'),'--rag-model-dir',str(models),'--llama-server',str(pathlib.Path(__file__).with_name('mock-chat.py'))],token+'\n',env)
   proxy=start([args.proxy,str(root/'ui'),str(backend),'0'],bootstrap+'\n'+token+'\n',env)
-  code,headers,_=request(proxy,'GET','/bootstrap/'+bootstrap);assert code==303;auth={'Cookie':headers['Set-Cookie'].split(';',1)[0]};password='test-password-328'
+  code,headers,_=request(proxy,'GET','/bootstrap/'+bootstrap);assert code==303;auth={'Cookie':headers['Set-Cookie'].split(';',1)[0]}
   def api(method,path,body=None):
    status,_,value=request(proxy,method,path,body,auth);return status,value
-  if args.workspace=='external':
-   disk=root/'disk';disk.mkdir();code,_,cap=request(backend,'POST','/api/workspaces/authorize',{'operation':'export','path':str(disk)},{'X-Atlas-Token':token});assert code==200,(code,cap)
-   code,made=api('POST','/api/workspaces/create-external',{'capability':cap['capability'],'name':'External','protected':False});assert code==201,(code,made)
-   code,item=api('POST','/api/workspaces/attach',{'capability':made['capability']});assert code==200,(code,item);wid=item['id']
-  else:
-   body={'name':'Source fixture'}
-   if args.workspace=='protected':body.update({'protected':True,'password':password})
-   code,item=api('POST','/api/workspaces',body);assert code==201,(code,item);wid=item['id']
+  code,item=api('POST','/api/workspaces',{'name':'Source fixture'});assert code==201,(code,item)
   prefix='/api/w/'+wid
   code,note=api('POST',prefix+'/notes',{'title':'Источник','text':'Исходная заметка с уникальным тестовым текстом.'});assert code==201,(code,note);note_id=note['id']
   deadline=time.monotonic()+90
@@ -62,12 +55,7 @@ with tempfile.TemporaryDirectory(prefix='atlas-chat-source-contract-') as tmp:
    return found,cited
   def reopen():
    code,value=api('POST','/api/workspaces/'+wid+'/close',{});assert code in (200,204),(code,value)
-   if args.workspace=='protected':code,value=api('POST','/api/workspaces/'+wid+'/unlock',{'password':password})
-   elif args.workspace=='external':
-    path=next((root/'disk').glob('Atlas-*'));code,_,cap=request(backend,'POST','/api/workspaces/authorize',{'operation':'attach','path':str(path)},{'X-Atlas-Token':token});assert code==200,(code,cap)
-    code,value=api('POST','/api/workspaces/attach',{'capability':cap['capability'],'id':wid})
-   else:code,value=200,{}
-   assert code==200,(code,value)
+   assert code in (200,204),(code,value)
   found,cited=history_refs();assert not found.get('stale') and not cited.get('stale') and not found.get('missing') and not cited.get('missing'),(found,cited)
   code,value=api('PUT',prefix+'/notes/'+note_id,{'title':'Источник','text':'Совершенно другой текст в изменённой заметке.'});assert code==200,(code,value)
   found,cited=history_refs();assert found.get('stale') is True and cited.get('stale') is True,(found,cited)

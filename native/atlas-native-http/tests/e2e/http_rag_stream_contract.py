@@ -6,7 +6,7 @@ All workspaces and model data are temporary. Requires local loopback access.
 """
 import argparse, http.client, json, os, pathlib, signal, subprocess, sys, tempfile, threading, time, uuid
 
-ap=argparse.ArgumentParser();ap.add_argument('--backend',required=True);ap.add_argument('--proxy',required=True);ap.add_argument('--resources',required=True);ap.add_argument('--workspace',choices=['default','protected','external','protected-external'],default='default');ap.add_argument('--stalled-ipc',action='store_true');args=ap.parse_args()
+ap=argparse.ArgumentParser();ap.add_argument('--backend',required=True);ap.add_argument('--proxy',required=True);ap.add_argument('--resources',required=True);ap.add_argument('--workspace',choices=['default'],default='default');args=ap.parse_args()
 token='atlas-test-token-0123456789abcdefghij'; bootstrap='atlas-test-bootstrap-0123456789abcdef'; processes=[]
 
 def wait_for(predicate, timeout=30, what='condition'):
@@ -45,14 +45,7 @@ with tempfile.TemporaryDirectory(prefix='atlas-rag-stream-test-') as tmp:
   h={'Cookie':cookie}
   def api(method,path,body=None):
    status,_,value=request(proxy,method,path,body,h);return status,value
-  wid='default';password='synthetic-test-password'
-  if args.workspace=='protected':
-   code,result=api('POST','/api/workspaces',{'name':'Protected','protected':True,'password':password});assert code==201,(code,result);wid=result['id']
-  if 'external' in args.workspace:
-   disk=root/'disk';disk.mkdir()
-   code,_,cap=request(backend,'POST','/api/workspaces/authorize',{'operation':'export','path':str(disk)},{'X-Atlas-Token':token});assert code==200,(code,cap)
-   code,made=api('POST','/api/workspaces/create-external',{'capability':cap['capability'],'name':'External','protected':args.workspace=='protected-external','password':password});assert code==201,(code,made)
-   code,result=api('POST','/api/workspaces/attach',{'capability':made['capability'],**({'password':password,'test_protected':True} if args.workspace=='protected-external' else {})});assert code==200,(code,result);wid=result['id']
+  wid='default'
   prefix='/api/w/'+wid
   code,note=api('POST',prefix+'/notes',{'title':'Проверка стриминга','text':'Стриминг выдаёт этот фрагмент до начала ответа модели. Уникальное слово абрикос.'});assert code==201,(code,note)
   def ready():
@@ -71,25 +64,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-rag-stream-test-') as tmp:
     try:output.append(api('POST',search_prefix+'search',{'query':query,'object_ids':None,'agentic':False,'request_id':reqid}))
     except Exception as e:output.append(e)
    t=threading.Thread(target=run,daemon=True);t.start();return t,output
-  if args.stalled_ipc:
-   assert 'external' in args.workspace,'stalled-ipc requires external workspace'
-   backend_pid=processes[0].pid
-   def worker():
-    lines=subprocess.check_output(['ps','-axo','pid=,ppid=,command='],text=True).splitlines()
-    for line in lines:
-     parts=line.strip().split(None,2)
-     if len(parts)==3 and int(parts[1])==backend_pid and ('--workspace-worker' in parts[2] or '--protected-workspace-worker' in parts[2]): return int(parts[0])
-   paused_worker=wait_for(worker,10,'external workspace worker');os.kill(paused_worker,signal.SIGSTOP)
-   blocked_id=str(uuid.uuid4());blocked_query='Остановка во время IPC абрикос';blocked,blocked_out=run_search(blocked_id,blocked_query)
-   time.sleep(.8);assert blocked.is_alive(),'search unexpectedly finished before IPC resumed'
-   start_cancel=time.monotonic();code,value=api('POST',search_prefix+'cancel/'+blocked_id,{})
-   assert code in (200,202,204),(code,value);assert time.monotonic()-start_cancel<3,'cancel API blocked on stalled IPC'
-   os.kill(paused_worker,signal.SIGCONT);paused_worker=None;blocked.join(20)
-   assert not blocked.is_alive(),('cancelled search stayed blocked after worker resumed',blocked_out)
-   time.sleep(.4);assert not (root/'started-1').exists(),'LLM started after IPC completed despite cancellation'
-   code,history=api('GET',prefix+'/history');assert code==200 and all(x['query']!=blocked_query for x in history['items']),history
-   print('PASS cancelling during stalled external IPC prevents subsequent LLM and history')
-   sys.exit(0)
   reqid=str(uuid.uuid4());query='Какой смысл у абрикоса?';thread,out=run_search(reqid,query)
   initial=wait_for(lambda:next((x for x in events(reqid) if x['type']=='results'),None),60,'initial retrieval event')
   assert initial['results'] and any(row.get('id')==note['id'] for row in initial['results']),initial
@@ -106,13 +80,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-rag-stream-test-') as tmp:
   assert any(x['type']=='done' for x in ev),ev
   code,history=api('GET',prefix+'/history');assert code==200 and any(x['query']==query for x in history['items']),history
   print('PASS actual proxy: early candidates, incremental answer and completed history')
-  if args.workspace=='protected':
-   code,_=api('POST','/api/workspaces/'+wid+'/close',{});assert code in (200,204),code
-   code,_=api('GET',search_prefix+'events/'+reqid+'?after=0');assert code in (403,404),('events exposed after lock',code)
-   code,_=api('POST','/api/workspaces/'+wid+'/unlock',{'password':password});assert code==200,code
-   code,_=api('GET',search_prefix+'events/'+reqid+'?after=0');assert code==404,('previous session events exposed after unlock',code)
-   wait_for(ready,90,'protected semantic index after unlock')
-   print('PASS protected workspace: previous stream hidden after close and unlock')
   reqid2=str(uuid.uuid4());query2='Отменить абрикос';thread2,out2=run_search(reqid2,query2)
   wait_for(lambda:next((x for x in events(reqid2) if x['type']=='results'),None),60,'second retrieval')
   wait_for(lambda:(root/'started-2').exists(),60,'second model request');(root/'start-2').write_text('go')
@@ -137,24 +104,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-rag-stream-test-') as tmp:
   assert not (root/'started-3').exists(),'model started after request was already cancelled'
   code,history=api('GET',prefix+'/history');assert code==200 and all(x['query']!=query4 for x in history['items']),history
   print('PASS cancellation before request registration')
-  if args.workspace in ('protected','external','protected-external'):
-   reqid5=str(uuid.uuid4());query5='Закрыть пространство абрикос';thread5,out5=run_search(reqid5,query5)
-   wait_for(lambda:next((x for x in events(reqid5) if x['type']=='results'),None),60,'retrieval before closing workspace')
-   wait_for(lambda:(root/'started-3').exists(),60,'model before workspace close')
-   (root/'start-3').write_text('go');wait_for(lambda:next((x for x in events(reqid5) if x['type']=='token'),None),20,'token before workspace close')
-   code,value=api('POST','/api/workspaces/'+wid+'/close',{});assert code in (200,204),(code,value)
-   thread5.join(10);assert not thread5.is_alive(),'closing workspace did not cancel generation'
-   (root/'finish-3').write_text('go')
-   code,_=api('GET',search_prefix+'events/'+reqid5+'?after=0');assert code in (403,404),('events exposed after workspace close',code)
-   if args.workspace=='protected':
-    code,_=api('POST','/api/workspaces/'+wid+'/unlock',{'password':password});assert code==200,code
-   else:
-    source=next((root/'disk').glob('Atlas-*'))
-    code,_,cap=request(backend,'POST','/api/workspaces/authorize',{'operation':'attach','path':str(source)},{'X-Atlas-Token':token});assert code==200,(code,cap)
-    code,result=api('POST','/api/workspaces/attach',{'capability':cap['capability'],'id':wid,**({'password':password,'test_protected':True} if args.workspace=='protected-external' else {})});assert code==200,(code,result)
-   code,_=api('GET',search_prefix+'events/'+reqid5+'?after=0');assert code==404,('old events exposed after reopening',code)
-   code,history=api('GET',prefix+'/history');assert code==200 and all(x['query']!=query5 for x in history['items']),history
-   print('PASS closing workspace cancels generation and prevents old events after reopening')
  finally:
   if paused_worker is not None:
    try:os.kill(paused_worker,signal.SIGCONT)

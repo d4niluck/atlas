@@ -44,17 +44,17 @@ pub fn start(path:PathBuf,service:Option<crate::semantic::SemanticService>){
   if result.is_ok(){if let Some(service)=service{let _=service.enqueue(&path,None);}}
  });
 }
-/// Wait for the worker's durable lexical job before scheduling semantic indexing.
-pub fn wait_external(workers:std::sync::Arc<crate::workspace_worker::Workers>,states:std::sync::Arc<Mutex<std::collections::HashMap<String,String>>>,id:String,session:String,service:Option<crate::semantic::SemanticService>,force:bool){
- std::thread::spawn(move||{
-  let mut observed=false;loop {
-   if workers.session(&id).ok().as_deref()!=Some(session.as_str()){return}
-   let result=match workers.request_session(&id,&session,&serde_json::json!({"action":"large-note-index-pending"})){Ok(v)=>v,Err(_)=>return};
-   match result["ok"]["pending"].as_bool(){Some(true)=>{observed=true;std::thread::sleep(Duration::from_millis(150))},Some(false)=>break,None=>return}
-  }
-  if (force||observed)&&workers.session(&id).ok().as_deref()==Some(session.as_str()){crate::external_routes::enqueue(workers,states,id,service);}
- });
-}
+
+
+
+
+
+
+
+
+
+
+
 #[cfg(test)] mod tests {use super::*;
  #[test] fn agent_signal_refreshes_only_changed_workspace_before_busy_read(){let path=std::env::temp_dir().join(format!("atlas-board-agent-{}",uuid::Uuid::new_v4()));atlas_native_storage_contract::create_workspace(&path).unwrap();bind("test-agent-board",&path);let initial=board(&path).unwrap();assert!(initial["objects"].as_array().unwrap().is_empty());RUNNING.get_or_init(||Mutex::new(HashSet::new())).lock().unwrap().insert(path.clone());atlas_native_storage_contract::execute(&["atlas".into(),"create-note".into(),path.to_string_lossy().into_owned(),"new".into(),"body".into()]).unwrap();crate::signal_agent_board("test-agent-board");let db=rusqlite::Connection::open(path.join("atlas.sqlite3")).unwrap();db.execute_batch("BEGIN EXCLUSIVE").unwrap();assert_eq!(board(&path).unwrap()["objects"].as_array().unwrap().len(),1);db.execute_batch("ROLLBACK").unwrap();RUNNING.get().unwrap().lock().unwrap().remove(&path);drop(db);std::fs::remove_dir_all(path).unwrap();}
  #[test] fn snapshot_started_before_agent_commit_is_not_cached_after_signal(){let path=std::env::temp_dir().join(format!("atlas-board-race-{}",uuid::Uuid::new_v4()));atlas_native_storage_contract::create_workspace(&path).unwrap();bind("test-agent-race",&path);let mut once=true;let output=board_with(&path,||{if once{once=false;atlas_native_storage_contract::execute(&["atlas".into(),"create-note".into(),path.to_string_lossy().into_owned(),"new".into(),"body".into()]).unwrap();crate::signal_agent_board("test-agent-race");}}).unwrap();assert_eq!(output["objects"].as_array().unwrap().len(),1);std::fs::remove_dir_all(path).unwrap();}

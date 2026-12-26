@@ -6,7 +6,7 @@ import json, os, pathlib, subprocess, sys, tempfile, time, urllib.error, urllib.
 
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 backend, cli = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:3])
-with tempfile.TemporaryDirectory(prefix='atlas-revoke-', dir='/tmp') as temp:
+with tempfile.TemporaryDirectory(prefix='a') as temp:
     root = pathlib.Path(temp)
     sockdir = root / 'socket'
     sockdir.mkdir(mode=0o700)
@@ -39,23 +39,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-revoke-', dir='/tmp') as temp:
             time.sleep(.05)
         else: raise AssertionError('agent socket did not start')
         spaces = [('local', 'default')]
-        external_paths = {}
-        p = require(owner('/api/workspaces', {'name': 'protected', 'protected': True, 'password': 'test-password'}), 201)
-        spaces.append(('protected', p['id']))
-        for encrypted in (False, True):
-            path = root / ('external-protected' if encrypted else 'external')
-            path.mkdir()
-            cap = require(owner('/api/workspaces/authorize', {'operation': 'export', 'path': str(path)}))['capability']
-            payload = {'capability': cap, 'name': path.name, 'protected': encrypted}
-            if encrypted: payload['password'] = 'test-password'
-            made = require(owner('/api/workspaces/create-external', payload), 201)
-            attach = {'capability': made['capability']}
-            if encrypted: attach.update(password='test-password', test_protected=True)
-            wid = require(owner('/api/workspaces/attach', attach))['id']
-            spaces.append((path.name, wid))
-            external_paths[wid] = made['path']
-        if '--local-only' in sys.argv[3:]:
-            spaces = [item for item in spaces if item[0] in ('local', 'protected')]
         source = root / 'note.md'
         source.write_text('Текст 😀\n' * 5000, encoding='utf-8')
         assert source.stat().st_size > 64000
@@ -90,13 +73,6 @@ with tempfile.TemporaryDirectory(prefix='atlas-revoke-', dir='/tmp') as temp:
                 out, err = child.communicate(timeout=60)
                 assert child.returncode != 0, (label, 'upload succeeded after revoke', out, err)
                 status, board = owner('/api/w/' + wid + '/board')
-                if status != 200 and wid in external_paths:
-                    owner('/api/workspaces/' + wid + '/close', {})
-                    cap = require(owner('/api/workspaces/authorize', {'operation': 'attach', 'path': external_paths[wid]}))['capability']
-                    attach = {'capability': cap, 'id': wid}
-                    if label == 'external-protected': attach.update(password='test-password', test_protected=True)
-                    require(owner('/api/workspaces/attach', attach))
-                    status, board = owner('/api/w/' + wid + '/board')
                 assert status == 200, (label, status, board)
                 assert all(card.get('title') != 'REVOKED NOTE ' + label for card in board['objects']), (label, 'card published')
                 print('PASS revoked before publication', label, flush=True)
