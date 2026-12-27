@@ -1,4 +1,5 @@
 mod ane;
+mod compact;
 pub use ane::available as ane_available;
 use std::{io::{Read, Write},  process::{Child,Command,Stdio}, thread, time::{Duration,Instant}};
 use sha2::{Digest,Sha256};
@@ -39,7 +40,7 @@ pub fn index_keys_compatible(left:&str,right:&str)->bool {
  let (left,li)=parse(left);let (right,ri)=parse(right);
  li==ri && VERIFIED.contains(&left) && VERIFIED.contains(&right)
 }
-pub struct Encoder { ane:Option<ane::Channel>, child: Child, address: PathBuf, identity: String, alternate_identity: String, diagnostic: String, key:KeyFile, images:bool }
+pub struct Encoder { ane:Option<std::sync::Arc<ane::Channel>>, child: Child, address: PathBuf, identity: String, alternate_identity: String, diagnostic: String, key:KeyFile, images:bool }
 
 pub struct Generator { child: Child, address: PathBuf, key:KeyFile }
 fn intermediate_retry_limit(reason:&str,requested:usize,available:usize)->Option<usize>{if reason!="length"{return None}let expanded=requested.saturating_mul(4).min(2048).min(available);(expanded>requested).then_some(expanded)}
@@ -184,7 +185,8 @@ fn normalize(v: &[f64]) -> Result<Vec<f32>,String> {
 }
 
 impl Encoder {
- pub fn broken(&self)->bool { self.ane.as_ref().is_some_and(ane::Channel::broken) }
+ pub fn splitting(&self)->bool {self.ane.as_ref().is_some_and(|c|std::sync::Arc::strong_count(c)>1)}
+ pub fn broken(&self)->bool { self.ane.as_ref().is_some_and(|c|c.broken()) }
  #[cfg(feature="test-hook")] pub fn socket_path(&self)->&std::path::Path {&self.address}
  pub fn identity(&self)->&str {&self.identity}
  pub fn alternate_identity(&self)->&str {&self.alternate_identity}
@@ -199,7 +201,7 @@ impl Encoder {
         if format!("{:x}",hash.clone().finalize())!="68bae29d62fb8c7d23e98d21fd4662753ddd636e6b62b8a70dfe059a9844f216" {
             return Err("Для ANE нужна оригинальная модель EmbeddingGemma 2 BF16".into())
         }
-        let id=derive("ane-fp16-v1");
+        let id=derive("ane-fp16-v2-416-inline-png-webp");
         return Ok((id.clone(),id))
     }
     let alternate=if device=="metal" {"cpu"} else {"metal"};Ok((derive(device),derive(alternate)))
@@ -218,7 +220,7 @@ impl Encoder {
     if device=="ane" {
         if mmproj.is_some(){return Err("ANE поддерживает только текст".into())}
         let (child,channel)=ane::start(exe,model,warm_search)?;
-        return Ok(Self{ane:Some(channel),child,address,identity,alternate_identity,diagnostic,key,images:false})
+        return Ok(Self{ane:Some(std::sync::Arc::new(channel)),child,address,identity,alternate_identity,diagnostic,key,images:false})
     }
     let mut command=Command::new(exe);clear_model_environment(&mut command);if let Some(path)=mmproj{command.args(["--mmproj",path]);}
     let child=command.args(["-m",model,"--embedding","--host",address.to_str().ok_or("invalid socket path")?,"--api-key-file",key.path.to_str().ok_or("invalid key path")?,"-ngl",if device=="metal" {"99"} else {"0"},"-c","2048","-b","2048","-ub","2048"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
@@ -232,6 +234,13 @@ impl Encoder {
     Err("model process did not become ready".into())
  }
  pub fn uses_ane(&self)->bool {self.ane.is_some()}
+ // Allow interactive searches to share the channel between short token counts.
+ pub fn splitter(&self)->Option<impl Fn(&str,&dyn Fn()->bool)->Result<Vec<serde_json::Value>,String> + use<>>{
+     self.ane.clone().map(|ch| move |text:&str,keep:&dyn Fn()->bool|compact::chunks(&ch,text,keep))
+ }
+ pub fn compact_chunks(&self,text:&str,keep:&dyn Fn()->bool)->Result<Option<Vec<serde_json::Value>>,String>{
+    self.ane.as_ref().map(|ch|compact::chunks(ch,text,keep)).transpose()
+ }
  pub fn encode_documents(&self, texts:&[&str],keep:&dyn Fn()->bool)->Result<Vec<Vec<f32>>,String>{
     let channel=self.ane.as_ref().ok_or("ANE unavailable")?;
     let inputs:Vec<_>=texts.iter().map(|t|prompt(t,false)).collect();
@@ -251,7 +260,7 @@ impl Encoder {
     normalize(&vector.map_err(str::to_string)?)
  }
  pub fn encode(&self,text:&str,query:bool)->Result<Vec<f32>,String>{
-    if let Some(channel)=&self.ane {return channel.encode(prompt(text,query))}
+    if let Some(channel)=&self.ane {return if query {compact::query(channel,text)} else {channel.encode(prompt(text,false))}}
     let payload=serde_json::to_vec(&serde_json::json!({"input":prompt(text,query)})).map_err(|_|"invalid request")?;
     let response=request(&self.address,"/v1/embeddings",Some(&payload),Some(&self.key.token))?;
     let value:serde_json::Value=serde_json::from_slice(&response).map_err(|_|"invalid model response")?;

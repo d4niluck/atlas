@@ -5,6 +5,7 @@ use atlas_llama_probe::Encoder;
 pub const INDEX_ABORT_PREFIX:&str = "atlas-index-abort: ";
 pub fn index_abort_error(error:&str)->bool { error.starts_with(INDEX_ABORT_PREFIX) }
 pub trait IndexEncoder {
+ fn compact(&self,text:&str,keep:&dyn Fn()->bool)->Result<Option<Vec<serde_json::Value>>,String>{let _=(text,keep);Ok(None)}
  fn pipelined(&self)->bool {false}
  fn encode_window(&self, texts:&[&str])->Result<Vec<Vec<f32>>,String>{
     texts.iter().map(|text|self.encode(text,false)).collect()
@@ -17,6 +18,7 @@ pub trait IndexEncoder {
  fn reuse_image_only(&self,_bytes:&[u8],_mime:&str)->Result<Option<Vec<f32>>,String>{Ok(None)}
 }
 impl IndexEncoder for Encoder {
+ fn compact(&self,text:&str,keep:&dyn Fn()->bool)->Result<Option<Vec<serde_json::Value>>,String>{self.compact_chunks(text,keep)}
  fn identity(&self)->&str {Encoder::identity(self)} fn alternate_identity(&self)->&str {Encoder::alternate_identity(self)} fn diagnostic(&self)->&str {Encoder::diagnostic(self)}
  fn matches_identity(&self,v:&str)->bool {Encoder::matches_identity(self,v)} fn supports_images(&self)->bool {Encoder::supports_images(self)}
  fn encode(&self,t:&str,q:bool)->Result<Vec<f32>,String>{Encoder::encode(self,t,q)}
@@ -32,6 +34,14 @@ fn digest(path:&Path)->Result<String,String>{let mut file=std::fs::File::open(pa
 
 /// Only document text and descriptions are embedded; titles remain metadata.
 pub fn embedding_text<'a>(_field:&str,_title:&str,text:&'a str)->&'a str{text}
+fn source_hash(doc:&Source<'_>)->String{
+    let mut hash=Sha256::new();
+    for field in [doc.title,doc.body,doc.description]{
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    format!("{:x}",hash.finalize())
+}
 fn input_hash(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
 fn reusable(dir:&Path,model:&impl IndexEncoder)->(std::collections::HashMap<String,Box<[f32;512]>>,std::collections::HashSet<String>){overlay_gen::reusable_vectors(dir,model).unwrap_or_default()}
 
@@ -77,7 +87,16 @@ impl MemoryBuilder {
  pub fn new(model:&impl IndexEncoder,previous:Option<(&Index,&Value)>)->Result<Self,String>{let mut cache=std::collections::HashMap::new();if let Some((old,meta))=previous {if meta["key"].as_str().is_some_and(|x|model.matches_identity(x)){if let Some(rows)=meta["records"].as_array(){if old.count()==rows.len() as i64&&rows.len()<=16000 {for (i,row) in rows.iter().enumerate(){if let Some(hash)=row["input_hash"].as_str(){cache.insert(hash.to_owned(),Box::new(old.reconstruct(i as i64).map_err(str::to_string)?));}}}}}}Ok(Self{index:Index::new().map_err(str::to_string)?,records:Vec::new(),cache,encoded_count:0,metadata_bytes:0})}
  fn add(&mut self,model:&impl IndexEncoder,text:&str,row:Value,should_continue:&impl Fn()->bool)->Result<(),String>{let(vector_limit,metadata_limit)=memory_limits();if self.records.len()>=vector_limit{return Err("Смысловой поиск ограничен 16 000 фрагментов".into())}let n=serde_json::to_vec(&row).map_err(|_|"invalid record")?.len();if self.metadata_bytes.saturating_add(n).saturating_add(80)>metadata_limit{return Err("Метаданные смыслового поиска превышают 32 МиБ".into())}let(vector,key)=encode_cached(model,text,&mut self.cache,&mut self.encoded_count,should_continue)?;let mut row=row;row["input_hash"]=json!(key);self.index.add(&[vector]).map_err(str::to_string)?;self.metadata_bytes+=n+80;self.records.push(row);Ok(())}
  pub fn push(&mut self,model:&impl IndexEncoder,doc:&Source<'_>,should_continue:&impl Fn()->bool)->Result<(),String>{self.push_progress(model,doc,should_continue,&|_,_,_|{})}
- pub fn push_progress(&mut self,model:&impl IndexEncoder,doc:&Source<'_>,should_continue:&impl Fn()->bool,progress:&impl Fn(&str,usize,usize))->Result<(),String>{for(field,text)in [("body",doc.body),("description",doc.description)]{if text.trim().is_empty(){continue}let mut count=chunk_cursor::Cursor::new(text,1000);let mut total=0;let(vector_limit,_)=memory_limits();while count.next(should_continue)?.is_some(){total+=1;if self.records.len().saturating_add(total)>vector_limit{return Err("Смысловой поиск ограничен 16 000 фрагментов".into())}}progress(doc.title,0,total);let mut pieces=chunk_cursor::Cursor::new(text,1000);let mut completed=0;while let Some(c)=pieces.next(should_continue)?{if !should_continue(){return Err("indexing cancelled".into())}let fragment=c["text"].as_str().ok_or("missing text")?;self.add(model,embedding_text(field,doc.title,fragment),json!({"id":doc.id,"title":doc.title,"field":field,"text":fragment,"start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}),should_continue)?;completed+=1;progress(doc.title,completed,total);}}Ok(())}
+ pub fn push_progress(&mut self,model:&impl IndexEncoder,doc:&Source<'_>,should_continue:&impl Fn()->bool,progress:&impl Fn(&str,usize,usize))->Result<(),String>{for(field,text)in [("body",doc.body),("description",doc.description)]{if text.trim().is_empty(){continue}if let Some(rows)=model.compact(text,should_continue)? {
+ let total=rows.len();progress(doc.title,0,total);
+ for (i,c) in rows.into_iter().enumerate(){
+ if !should_continue(){return Err("indexing cancelled".into())}
+ let fragment=c["text"].as_str().ok_or("missing text")?;
+ self.add(model,fragment,json!({"id":doc.id,"title":doc.title,"field":field,"text":fragment,"start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}),should_continue)?;
+ progress(doc.title,i+1,total);
+ }
+ continue
+}let mut count=chunk_cursor::Cursor::new(text,1000);let mut total=0;let(vector_limit,_)=memory_limits();while count.next(should_continue)?.is_some(){total+=1;if self.records.len().saturating_add(total)>vector_limit{return Err("Смысловой поиск ограничен 16 000 фрагментов".into())}}progress(doc.title,0,total);let mut pieces=chunk_cursor::Cursor::new(text,1000);let mut completed=0;while let Some(c)=pieces.next(should_continue)?{if !should_continue(){return Err("indexing cancelled".into())}let fragment=c["text"].as_str().ok_or("missing text")?;self.add(model,embedding_text(field,doc.title,fragment),json!({"id":doc.id,"title":doc.title,"field":field,"text":fragment,"start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}),should_continue)?;completed+=1;progress(doc.title,completed,total);}}Ok(())}
  pub fn push_image(&mut self,model:&impl IndexEncoder,id:&str,title:&str,bytes:&[u8],mime:&str)->Result<(),String>{
   let(vector_limit,metadata_limit)=memory_limits();
   if self.records.len()>=vector_limit{return Err("Смысловой поиск ограничен 16 000 фрагментов".into())}
@@ -106,9 +125,10 @@ fn prepare_sources_with_progress_mode(model:&impl IndexEncoder,docs:&[Source<'_>
  let hidden_set:std::collections::HashSet<&str>=hidden.iter().map(String::as_str).collect();
  for doc in docs {
   if hidden_set.contains(doc.id)&&!indexed_ids.contains(doc.id){continue}
+  let first=meta.len();
   for (field,text) in [("body",doc.body),("description",doc.description)] {
    if text.trim().is_empty(){continue}
-   let pieces=chunk::chunks_cancellable(text,1000,&should_continue)?;let total=pieces.len();progress(doc.title,0,total);
+   let pieces=match model.compact(text,&should_continue)? {Some(rows)=>rows,None=>chunk::chunks_cancellable(text,1000,&should_continue)?};let total=pieces.len();progress(doc.title,0,total);
    let mut pieces = pieces.into_iter();
    let mut completed = 0;
    let mut pending = std::collections::HashMap::new();
@@ -153,6 +173,7 @@ fn prepare_sources_with_progress_mode(model:&impl IndexEncoder,docs:&[Source<'_>
        }
    }
   }
+  if model.pipelined() && first<meta.len(){meta[first]["source_hash"]=json!(source_hash(doc));}
  }
  for image in images {let (id,title,bytes,mime)=match image{Ok(v)=>v,Err(e)=>{if !reuse_existing||index_abort_error(&e){return Err(e)}eprintln!("Atlas: image indexing skipped: {e}");continue}};if !should_continue(){return Err("indexing cancelled".into())}let key=format!("image:{:x}",Sha256::digest(&bytes));let vector=if hidden_set.contains(id.as_str()){match cache.get(&key){Some(v)=>**v,None=>continue}}else if let Some(v)=cache.get(&key).filter(|_|reuse_existing){**v}else{let v:[f32;512]=match model.encode_image(&bytes,&mime).and_then(|v|v.try_into().map_err(|_|"invalid dimensions".into())){Ok(v)=>v,Err(e)=>{if index_abort_error(&e){return Err(format!("{e} ({title})"))} eprintln!("Atlas: image indexing skipped: {e}");continue}};cache.insert(key.clone(),Box::new(v));encoded_count+=1;v};index.add(&[vector]).map_err(str::to_string)?;meta.push(json!({"id":id,"title":title,"field":"image","input_hash":key,"text":"","start":null,"end":null}));}
  if !should_continue(){return Err("indexing cancelled".into())}

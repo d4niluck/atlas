@@ -29,8 +29,8 @@ fn load(dir:&Path,key:&str)->Result<Loaded,String>{
  Ok(Loaded{active_generation,base_generation,base_data,base_index,snapshot,delta_rows})
 }
 fn visible(base:&[Value],snapshot:Option<&DeltaSnapshot>,delta_rows:&[Value])->Result<Records,String>{let mut result=group(base)?;if let Some(s)=snapshot{for key in s.changed_keys.iter().chain(s.removed.iter()).chain(s.hidden.iter()){result.remove(key);}for (id,rows) in group(delta_rows)?{if !s.changed_keys.contains(&id){return Err("unexpected delta row".into())}if !s.hidden.contains(&id){result.insert(id,rows);}}}Ok(result)}
-fn metadata(doc:&Source<'_>)->Result<Vec<Value>,String>{metadata_cancellable(doc,||true)}
-fn metadata_cancellable(doc:&Source<'_>,keep:impl Fn()->bool)->Result<Vec<Value>,String>{let mut rows=Vec::new();for(field,text)in[("body",doc.body),("description",doc.description)]{if text.trim().is_empty(){continue}for c in crate::chunk::chunks_cancellable(text,1000,&keep)?{if !keep(){return Err("indexing cancelled".into())}let fragment=c["text"].as_str().ok_or("missing text")?;rows.push(json!({"id":doc.id,"title":doc.title,"field":field,"input_hash":input_hash(embedding_text(field,doc.title,fragment)),"text":fragment,"start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}));}}Ok(rows)}
+fn metadata(doc:&Source<'_>)->Result<Vec<Value>,String>{metadata_cancellable(doc,||true,|_|Ok(None))}
+fn metadata_cancellable(doc:&Source<'_>,keep:impl Fn()->bool,compact:impl Fn(&str)->Result<Option<Vec<Value>>,String>)->Result<Vec<Value>,String>{let mut rows=Vec::new();for(field,text)in[("body",doc.body),("description",doc.description)]{if text.trim().is_empty(){continue}let pieces=match compact(text)?{Some(rows)=>rows,None=>crate::chunk::chunks_cancellable(text,1000,&keep)?};for c in pieces{if !keep(){return Err("indexing cancelled".into())}let fragment=c["text"].as_str().ok_or("missing text")?;rows.push(json!({"id":doc.id,"title":doc.title,"field":field,"input_hash":input_hash(embedding_text(field,doc.title,fragment)),"text":fragment,"start":c["start"],"end":c["end"],"start_utf16":c["start_utf16"],"end_utf16":c["end_utf16"]}));}}Ok(rows)}
 #[cfg(test)] mod chunk_input_tests {
  use super::*;
  #[test] fn empty_titles_do_not_create_semantic_records(){
@@ -84,7 +84,19 @@ pub fn prepare_with_trash(model:&impl IndexEncoder,docs:&[Source<'_>],images:imp
  if !dir.join("current").is_file(){return rebuild_with_trash(model,docs,images,trash,dir,should_continue,progress,true).map(|generation|Prepared{generation,owned:true})}
  let loaded=match load(dir,model.identity()){Err(e) if e=="model mismatch"=>match load(dir,model.alternate_identity()){Ok(x)=>x,Err(e) if e=="model mismatch"=>return rebuild_with_trash(model,docs,images,trash,dir,should_continue,progress,true).map(|generation|Prepared{generation,owned:true}),Err(e)=>return Err(e)},other=>other?};
  let base_rows=records(&loaded.base_data)?;let old=visible(base_rows,loaded.snapshot.as_ref(),&loaded.delta_rows)?;
- let trash_set:HashSet<&str>=trash.iter().map(String::as_str).collect();let mut desired=Records::new();for doc in docs{if !should_continue(){return Err("indexing cancelled".into())}if !trash_set.contains(doc.id){desired.insert(doc.id.to_owned(),metadata_cancellable(doc,&should_continue)?);}}
+ let trash_set:HashSet<&str>=trash.iter().map(String::as_str).collect();let mut desired=Records::new();for doc in docs{if !should_continue(){return Err("indexing cancelled".into())}if !trash_set.contains(doc.id){
+    // Skip tokenization for unchanged ANE sources in the same model generation.
+    let digest=model.pipelined().then(||source_hash(doc));
+    if let Some(hash)=&digest {
+        if let Some(rows)=old.get(doc.id).filter(|rows|rows.first().is_some_and(|r|r["source_hash"].as_str()==Some(hash.as_str()))) {
+            desired.insert(doc.id.to_owned(),rows.clone());
+            continue
+        }
+    }
+    let mut rows=metadata_cancellable(doc,&should_continue,|t|model.compact(t,&should_continue))?;
+    if let (Some(hash),Some(row))=(digest,rows.first_mut()){row["source_hash"]=json!(hash);}
+    desired.insert(doc.id.to_owned(),rows);
+}}
  let delta_index=loaded.snapshot.as_ref().map(|s|Index::from_memory(&s.index).map_err(str::to_string)).transpose()?;
  let mut vector_cache=HashMap::<String,(bool,i64)>::new();for(i,row)in base_rows.iter().enumerate(){if let Some(key)=row["input_hash"].as_str(){vector_cache.insert(key.to_owned(),(false,i as i64));}}
  for(i,row)in loaded.delta_rows.iter().enumerate(){if let Some(key)=row["input_hash"].as_str(){vector_cache.insert(key.to_owned(),(true,i as i64));}}

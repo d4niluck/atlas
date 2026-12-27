@@ -81,7 +81,7 @@ func prepare(_ text: String, force: Int? = nil) throws -> Input {
     guard text.utf8.count <= 4_194_304 else { throw Failure.length }
     var ids = [Int32](repeating: 0, count: 2048)
     let count = Int(encode(text, Int32(text.utf8.count), &ids, 2048))
-    guard count > 0, let n = force ?? [32, 320, 416, 672, 800, 1120, 2048].first(where: { $0 >= count }),
+    guard count > 0, let n = force ?? [32, 256, 416].first(where: { $0 >= count }),
           count <= n else { throw Failure.length }
     let dims = [NSNumber(value: n)]
     let x=try MLMultiArray(shape:dims+[512],dataType:.float32)
@@ -144,7 +144,7 @@ func process(_ texts: [String]) throws {
             values = try predict(input)
         } catch Failure.invalidNorm where input.n == 32 {
             // length32 sums in FP16. All other graphs use masked mean.
-            let alternate = try queue.sync { try prepare(texts[i], force: 320) }
+            let alternate = try queue.sync { try prepare(texts[i], force: 256) }
             values = try predict(alternate)
         }
         var reply = Data([0])
@@ -161,7 +161,18 @@ while let line = readLine() {
         do {
             let data = Data(line.utf8)
             let decoder = JSONDecoder()
-            if data.first == Character("[").asciiValue {
+            if data.first == Character("{").asciiValue {
+                let request = try? decoder.decode([String:String].self, from:data)
+                guard let text = request?["count"], text.utf8.count <= 12000 else {output.write(Data(repeating:0,count:4));return}
+                // The same tokenizer and special tokens as prepare(). A negative
+                // result indicates insufficient capacity, hence over the limit.
+                var ids = [Int32](repeating:0,count:416)
+                let n = Int(encode(text,Int32(text.utf8.count),&ids,416))
+                guard n != 0 else {output.write(Data(repeating:0,count:4));return}
+                var reply = UInt32(n < 0 ? 417 : n).littleEndian
+                output.write(withUnsafeBytes(of:&reply) {Data($0)})
+                return
+            } else if data.first == Character("[").asciiValue {
                 try process(decoder.decode([String].self, from: data))
             } else {
                 try process([decoder.decode(String.self, from: data)])
@@ -170,7 +181,7 @@ while let line = readLine() {
             // unrelated shape, and leave the longer graphs lazy.
             if prepareDocuments {
                 prepareDocuments = false
-                for n in [320, 416] where models[n] == nil {
+                for n in [256, 416] where models[n] == nil {
                     loading[n] = DocumentGraph(n, from: root)
                 }
             }

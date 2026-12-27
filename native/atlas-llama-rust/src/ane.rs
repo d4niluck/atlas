@@ -63,6 +63,21 @@ fn transfer(mut bytes:&mut [u8],end:Instant, keep:&dyn Fn()->bool, mut step:impl
 }
 
 impl Channel {
+ pub fn count(&self,text:&str,keep:&dyn Fn()->bool)->Result<usize,String>{
+    if !keep(){return Err("indexing cancelled".into())}
+    let mut data=serde_json::to_vec(&serde_json::json!({"count":text})).map_err(|e|e.to_string())?;
+    data.push(10);
+    let mut state=self.0.lock().map_err(|_|UNAVAILABLE)?;
+    let mut stream=state.take().ok_or(UNAVAILABLE)?;
+    let end=Instant::now()+Duration::from_secs(120);
+    transfer(&mut data,end,keep,|b|stream.write(b))?;
+    let mut reply=[0;4];
+    transfer(&mut reply,end,keep,|b|stream.read(b))?;
+    let count=u32::from_le_bytes(reply) as usize;
+    if !(1..=417).contains(&count){return Err(UNAVAILABLE.into())}
+    *state=Some(stream);
+    Ok(count)
+ }
  pub fn broken(&self)->bool {self.0.lock().map_or(true,|s|s.is_none())}
  pub fn encode(&self,text:String)->Result<Vec<f32>,String>{
     self.request(serde_json::to_vec(&text), 1, &||true)?.pop().ok_or_else(||UNAVAILABLE.to_owned())
@@ -87,7 +102,7 @@ impl Channel {
         // A length error terminates the remaining inputs on the Swift side.
         if status[0]==1 {
             *state=Some(stream);
-            return Err("Текст превышает лимит ANE в 2048 токенов".into())
+            return Err("Текст превышает лимит ANE в 416 токенов".into())
         }
         if status[0]!=0 {return Err(UNAVAILABLE.into())}
         let mut bytes=[0u8;2048];
