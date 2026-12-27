@@ -28,7 +28,10 @@ pub fn scope(key:&str,wid:&str,sub:&str,paths:&[String],command:&str,wait:bool,j
  let start=std::time::Instant::now();
  let mut first=true;
  let data=loop{
-  let (status,v)=request("POST",&format!("/api/agent/{wid}/folder"),Some(json!({"filters":filters,"command":if !first&&command=="index"{"status"}else{command},"offset":offset,"limit":limit}).to_string()),key,Duration::from_secs(30))?;
+  let action=if !first&&command=="index"{"status"}else{command};
+  let body=json!({"filters":filters,"command":action,"offset":offset,"limit":limit}).to_string();
+  let send=||request("POST",&format!("/api/agent/{wid}/folder"),Some(body.clone()),key,Duration::from_secs(30));
+  let (status,v)=if action=="index"{send()?}else{search_retry::query(wait,send)?};
   if status!=200{return Err(agent_error(status,&v))}
   first=false;
   if v["offline"]==true{return Err("Папка недоступна".into())}

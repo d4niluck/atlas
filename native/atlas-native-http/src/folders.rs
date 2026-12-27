@@ -175,7 +175,11 @@ fn extract(path:&Path,entry:&Entry)->Result<String>{
  match ext(&name).as_str(){
  "pdf"|"docx"=>text=storage::folder_document(f,&ext(&name)).unwrap_or_default(),
  _=>{
-  if f.take(TEXT+1).read_to_string(&mut text).is_err()||text.contains('\0'){return Ok(String::new())}
+  if let Err(err)=f.take(TEXT+1).read_to_string(&mut text){
+   if err.kind()==std::io::ErrorKind::InvalidData{return Ok(String::new())}
+   return Err(err.into())
+  }
+  if text.contains('\0'){return Ok(String::new())}
   if ext(&name)=="ipynb"{
    let v:Value=serde_json::from_str(&text)?;
    text=v["cells"].as_array().ok_or("cells")?.iter().enumerate().map(|(i,cell)|{
@@ -199,12 +203,37 @@ fn catalog(dir:&Path)->Result<HashMap<String,(String,String)>>{
  let rows=q.query_map([],|r|Ok((r.get(0)?,(r.get(1)?,r.get(2)?))))?;
  Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
-fn sync(dir:&Path,model:&Mutex<ModelState>)->Result<()>{
- let c=config(dir)?;let root=source(&c)?;
- let mut s=scan(&c)?;
+fn version_of(s:&Scan)->String{
  let mut digest=Sha256::new();
  for (file,e) in &s.files{digest.update(file);digest.update([0]);digest.update(&e.stamp);digest.update([0]);}
  let version=format!("{:x}",digest.finalize());
+ version
+}
+// File events may arrive after an agent's next request. Compare against a
+// completed scan and let the existing single writer reconcile differences.
+pub fn fresh(dir:&Path)->Result<bool>{
+ let start=std::time::Instant::now();
+ let mut expected=version_of(&scan(&config(dir)?)?);
+ let mut waiting=false;
+ loop{
+  let ready=jobs().lock().unwrap().get(dir).is_some_and(|v|
+   v["checked"]==true && v["busy"]!=true && v["version"]==expected);
+  if ready{
+   if !waiting{return Ok(true)}
+   let now=version_of(&scan(&config(dir)?)?);
+   if now==expected{return Ok(true)}
+   expected=now;
+   waiting=false;
+  }
+  if start.elapsed()>=Duration::from_secs(2){return Ok(false)}
+  if !waiting{wake();waiting=true;}
+  std::thread::sleep(Duration::from_millis(20));
+ }
+}
+fn sync(dir:&Path,model:&Mutex<ModelState>)->Result<()>{
+ let c=config(dir)?;let root=source(&c)?;
+ let mut s=scan(&c)?;
+ let version=version_of(&s);
  let old=catalog(dir)?;
  let mut remove=Vec::new();
  for (name,(id,stamp)) in old{
@@ -228,6 +257,7 @@ fn sync(dir:&Path,model:&Mutex<ModelState>)->Result<()>{
   tx.commit()?;
  }
  let mut errors=0;
+ let mut raced=false;
  let mut iter=s.files.into_iter();
  let mut done=0;
  loop{
@@ -235,8 +265,10 @@ fn sync(dir:&Path,model:&Mutex<ModelState>)->Result<()>{
   for (name,entry) in iter.by_ref(){
    if !linked(dir){return Err("Папка отключена".into())}
    let file=root.join(&name);
-   let text=match extract(&file,&entry){Ok(t)=>t,Err(_)=>{errors+=1;String::new()}};
-   size+=text.len();batch.push((name,entry,text));
+   let (text,failed)=match extract(&file,&entry).or_else(|_|extract(&file,&entry)){
+    Ok(t)=>(t,false),Err(_)=>{errors+=1;(String::new(),true)}
+   };
+   size+=text.len();batch.push((name,entry,text,failed));
    if size>=1024*1024||batch.len()>=64{break}
   }
   if batch.is_empty(){break}
@@ -244,13 +276,13 @@ fn sync(dir:&Path,model:&Mutex<ModelState>)->Result<()>{
   source(&c)?;
   let mut conn=db(dir)?;
   let tx=conn.transaction()?;
-  for (name,e,text) in batch{
+  for (name,e,text,failed) in batch{
    done+=1;
-   if !fs::symlink_metadata(root.join(&name)).is_ok_and(|m|m.is_file()&&signature(&m)==e.stamp){errors+=1;continue}
+   if !fs::symlink_metadata(root.join(&name)).is_ok_and(|m|m.is_file()&&signature(&m)==e.stamp){errors+=1;raced=true;continue}
    let id=format!("{:x}",Sha256::digest(format!("{}:{}",name,e.stamp).as_bytes()))[..32].to_owned();
    let status=if text.trim().is_empty(){"unavailable"}else{"available"};
    tx.execute("INSERT INTO objects(id,kind,title,path,text_status) VALUES(?,'file',?,?,?)",params![id,name,format!("files/{id}/index"),status])?;
-   tx.execute("INSERT INTO folder_files VALUES(?,?,?)",params![id,e.stamp,e.size as i64])?;
+   tx.execute("INSERT INTO folder_files VALUES(?,?,?)",params![id,if failed{String::new()}else{e.stamp},e.size as i64])?;
    storage::index_file(&tx,&id,&name,&text,"").map_err(|e|e.to_string())?;
   }
   tx.commit()?;
@@ -261,6 +293,11 @@ fn sync(dir:&Path,model:&Mutex<ModelState>)->Result<()>{
    if changed{service.enqueue(dir,None)?}
    else if dir.join(".atlas-agent-index-dirty").exists(){service.ensure(dir)?}
   }
+ }
+ if raced{
+  report(dir,json!({"busy":true}));
+  wake();
+  return Ok(())
  }
  report(dir,json!({"busy":false,"checked":true,"errors":errors,"skipped":s.skipped,"version":version}));
  Ok(())
@@ -336,7 +373,7 @@ pub fn describe(dir:&Path,item:&mut Value){
   item["folder"]=json!(true);
   item["temporary"]=c["temporary"].clone();
   item["directory"]=c["path"].clone();
-  item["available"]=json!(available(dir));
+  item["available"]=json!(source(&c).is_ok());
  }
 }
 

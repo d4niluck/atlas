@@ -52,6 +52,8 @@ mod workspace_paths;
 mod portable_worker;
 mod capability;
 mod folders;
+#[cfg(any(feature="agent-search",feature="test-hook"))]
+mod agent_rank;
 mod device;
 
 mod semantic;
@@ -236,10 +238,21 @@ fn agent_request(mut req:agent_socket::AgentRequest,root:&std::path::Path,defaul
  let folder=root.join(wid);
  if folders::linked(&folder){
   if !agent_profiles::authorized(root,&credential,wid,"read"){return agent_socket::answer(req,403,json!({"error":"Forbidden"}))}
+  let freshness_error=||match folders::fresh(&folder){
+   Ok(true)=>None,
+   Ok(false)=>Some((503,"Index not ready")),
+   Err(_)=>Some((503,"Folder unavailable")),
+  };
   if segments[3..]==["folder"] && method=="POST"{
    let Ok(input)=agent_socket::body(&mut req)else{return agent_socket::answer(req,400,json!({"error":"Invalid request"}))};
+   if matches!(input["command"].as_str(),Some("tree"|"search"|"rag")){
+    if let Some((status,error))=freshness_error(){return agent_socket::answer(req,status,json!({"error":error}))}
+   }
    let Ok(value)=folders::agent(&folder,&input)else{return agent_socket::answer(req,503,json!({"error":"Folder unavailable"}))};
    return agent_socket::answer_guarded(req,value,||agent_profiles::authorized(root,&credential,wid,"read"))
+  }
+  if method=="GET"||matches!(segments[3],"search"|"rag")||segments[3..]==["objects","list"]{
+   if let Some((status,error))=freshness_error(){return agent_socket::answer(req,status,json!({"error":error}))}
   }
   if !folders::available(&folder){return agent_socket::answer(req,409,json!({"error":"Folder offline"}))}
  }
@@ -335,10 +348,14 @@ fn agent_semantic_test(req:agent_socket::AgentRequest,root:&std::path::Path,defa
  let selected=match agent_object_filter(value){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,400,json!({"error":"Invalid object filter"}))};let hybrid=value["mode"]=="hybrid";let allowed=||agent_profiles::authorized(root,credential,wid,"read")&&agent_profiles::authorized(root,credential,wid,"semantic")&&(!hybrid||agent_profiles::authorized(root,credential,wid,"lexical"));if !allowed(){return agent_socket::answer(req,403,json!({"error":"Forbidden"}))}let Some(query)=value["query"].as_str().filter(|q|!q.is_empty()&&q.len()<=1000)else{return agent_socket::answer(req,400,json!({"error":"Invalid query"}))};
  let path=workspace_paths::resolve(root,default,wid);let external=legacy::entries(root).map_or(true,|e|e.iter().any(|v|v["id"]==wid));if external&&(path.exists()||path.is_symlink()){return agent_socket::answer(req,409,json!({"error":"Ambiguous workspace"}))}
  {let config=app_settings(choice,device);if config["semantic_enabled"]!=true{return agent_socket::answer(req,503,json!({"error":"Semantic search disabled"}))}let path=choice.dir.join(if config["embedding_variant"]=="q8"{"embeddinggemma-2-q8.gguf"}else{"embeddinggemma-2.gguf"});if path.is_file()&&!choice.exe.is_empty(){if let Ok(mut slot)=model.lock(){if matches!(*slot,ModelState::Disabled){let selected=device.selected_pair().0;*slot=match semantic::SemanticService::start_lazy(&choice.exe,&path.to_string_lossy(),&selected){Ok(service)=>match service.set_images(config["image_enabled"]==true){Ok(())=>ModelState::Ready(service),Err(e)=>ModelState::Failed(e)},Err(e)=>ModelState::Failed(e)};}}}}
- let Some(service)=model.lock().ok().and_then(|m|if let ModelState::Ready(s)=&*m{Some(s.clone())}else{None})else{return agent_socket::answer(req,503,json!({"error":"Model unavailable"}))};
+ let service=match model.lock().as_deref(){
+  Ok(ModelState::Ready(service))=>service.clone(),
+  Ok(ModelState::Loading)=>return agent_socket::answer(req,503,json!({"error":"Model loading"})),
+  _=>return agent_socket::answer(req,503,json!({"error":"Model unavailable"})),
+ };
 
  if external||!valid_workspace(&path){return agent_socket::answer(req,501,json!({"error":"Workspace not supported"}))}if service.ensure(&path).is_err(){return agent_socket::answer(req,503,json!({"error":"Index unavailable"}))}let Some(revision)=service.revision(&path)else{let gate=match agent_profiles::publication_gate().lock(){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Unavailable"}))};if !allowed(){drop(gate);return agent_socket::answer(req,403,json!({"error":"Forbidden"}))}let status=service.status(&path);let progress=json!({"phase":status["progress"]["phase"],"completed":status["progress"]["completed"],"total":status["progress"]["total"]});drop(gate);return agent_socket::answer(req,503,json!({"error":"Index not ready","progress":progress}))};
- let ids=match atlas_native_storage_contract::search_scope(&path,selected.clone()){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Workspace unavailable"}))};let namespace=format!("semantic:{}:{revision}",service.cache_identity());let Some(actor)=agent_profiles::identity(root,credential) else{return agent_socket::answer(req,403,json!({"error":"Forbidden"}))};let semantic=match agent_search_cache::semantic(&path,&actor,query,ids.as_deref(),&namespace,||service.search(&path,query,ids.as_deref()).map(|v|json!(v))){Ok(Value::Array(v))=>v,_=>return agent_socket::answer(req,503,json!({"error":"Search unavailable"}))};let result=if hybrid{let db=match rusqlite::Connection::open_with_flags(path.join("atlas.sqlite3"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY|rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Workspace unavailable"}))};let lexical=match atlas_native_storage_contract::search::lexical(&db,query,ids.as_deref(),128){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Search unavailable"}))};atlas_native_storage_contract::search::fuse(lexical,semantic)}else{semantic};
+ let ids=match atlas_native_storage_contract::search_scope(&path,selected.clone()){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Workspace unavailable"}))};let namespace=format!("semantic:{}:{revision}",service.cache_identity());let Some(actor)=agent_profiles::identity(root,credential) else{return agent_socket::answer(req,403,json!({"error":"Forbidden"}))};let semantic=match agent_search_cache::semantic(&path,&actor,query,ids.as_deref(),&namespace,||service.search(&path,query,ids.as_deref()).map(|v|json!(v))){Ok(Value::Array(v))=>v,_=>return agent_socket::answer(req,503,json!({"error":"Search unavailable"}))};let result=if hybrid{let db=match rusqlite::Connection::open_with_flags(path.join("atlas.sqlite3"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY|rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Workspace unavailable"}))};let lexical=match atlas_native_storage_contract::search::lexical(&db,query,ids.as_deref(),128){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Search unavailable"}))};agent_rank::hybrid(query,atlas_native_storage_contract::search::fuse(lexical,semantic))}else{semantic};
  let _guard=match atlas_native_storage_contract::workspace_lock(&path){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Workspace unavailable"}))};if format!("semantic:{}:{revision}",service.cache_identity())!=namespace||service.revision(&path)!=Some(revision)||atlas_native_storage_contract::search_scope(&path,selected.clone()).ok()!=Some(ids){return agent_socket::answer(req,409,json!({"error":"Workspace changed"}))}let gate=match agent_profiles::publication_gate().lock(){Ok(v)=>v,Err(_)=>return agent_socket::answer(req,503,json!({"error":"Unavailable"}))};if !allowed(){return agent_socket::answer(req,403,json!({"error":"Forbidden"}))}drop(gate);drop(_guard);agent_socket::answer(req,200,json!({"results":result}))
 }
 fn mark_agent_dirty(dir:&std::path::Path)->std::io::Result<()> {

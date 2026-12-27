@@ -1,18 +1,34 @@
 use serde_json::Value;
 use std::time::Duration;
 
-/// Retry only the server's explicit index-not-ready response; do not retry authentication,
+/// Retry read-only queries during index and model transitions; do not retry authentication,
 /// transport, or other failures. The initial attempt is followed by at most three retries.
 pub fn search(mut request: impl FnMut() -> Result<(u16, Value), String>) -> Result<(u16, Value), String> {
-    search_with_wait(&mut request, || std::thread::sleep(Duration::from_secs(1)))
+    let mut delays=[120,480,2400].into_iter();
+    search_with_wait(&mut request, || std::thread::sleep(Duration::from_millis(delays.next().unwrap_or(1000))))
+}
+
+pub fn query(wait:bool,mut request:impl FnMut()->Result<(u16,Value),String>)->Result<(u16,Value),String>{
+    let started=std::time::Instant::now();
+    if !wait{return search(request)}
+    loop {
+        let response=request()?;
+        if !pending(response.0,&response.1)||started.elapsed()>=Duration::from_secs(120){return Ok(response)}
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn pending(status:u16,value:&Value)->bool{
+    matches!((status,value["error"].as_str()),(503,Some("Index not ready"|"Search unavailable"|"Model loading"))|(409,Some("Workspace changed")))
 }
 
 fn search_with_wait(request: &mut impl FnMut() -> Result<(u16, Value), String>, mut wait: impl FnMut()) -> Result<(u16, Value), String> {
     for attempt in 0..=3 {
         let (status, mut value) = request()?;
-        let pending = status == 503 && value["error"].as_str() == Some("Index not ready");
+        let pending = pending(status,&value);
         if !pending { return Ok((status, value)); }
         if attempt == 3 {
+            if value["error"]!="Index not ready"{return Ok((status,value))}
             let progress=&value["progress"];let phase=progress["phase"].as_str().filter(|s|!s.is_empty());let completed=progress["completed"].as_u64();let total=progress["total"].as_u64();
             let detail=match (phase,completed,total){(Some(p),Some(c),Some(t))=>format!(" {p}: {c}/{t}."),(Some(p),_,_)=>format!(" {p}."),_=>String::new()};
             value["error"] = format!("Индекс пока не готов или обновляется.{detail} Попробуйте снова через 5 секунд; точное время окончания неизвестно").into();
